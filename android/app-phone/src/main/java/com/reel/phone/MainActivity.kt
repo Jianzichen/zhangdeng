@@ -1,21 +1,122 @@
 package com.reel.phone
 
+import android.content.Intent
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.*
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import com.reel.core.designsystem.theme.ReelColors
 import com.reel.core.designsystem.theme.ReelTheme
 import com.reel.phone.navigation.ReelNavHost
+import com.reel.phone.update.AppUpdateChecker
+import com.reel.phone.update.AppUpdateInfo
 import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
+    @Inject
+    lateinit var updateChecker: AppUpdateChecker
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        // Always force dark transparent system bars regardless of device light/dark mode
+        // Prevents Huawei/HarmonyOS, Xiaomi/HyperOS, OPPO, Vivo from drawing a white bottom bar
+        // or rendering black status-bar icons on our dark #16130F theme.
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+            @Suppress("DEPRECATION")
+            window.isStatusBarContrastEnforced = false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
         setContent {
             ReelTheme {
+                var pendingUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+
+                // Silent startup update check (once per cold launch, no spinner/error on failure)
+                LaunchedEffect(Unit) {
+                    val upd = updateChecker.checkLatest(BuildConfig.VERSION_NAME).getOrNull()
+                    if (upd != null) {
+                        pendingUpdate = upd
+                    }
+                }
+
                 ReelNavHost()
+
+                pendingUpdate?.let { upd ->
+                    AlertDialog(
+                        onDismissRequest = { pendingUpdate = null },
+                        containerColor = ReelColors.Ink2,
+                        title = {
+                            Text(
+                                text = "发现新版本 v${upd.latestVersion}",
+                                fontFamily = FontFamily.Serif,
+                                fontWeight = FontWeight.Bold,
+                                color = ReelColors.Paper
+                            )
+                        },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "当前版本：v${BuildConfig.VERSION_NAME}",
+                                    fontSize = 12.5.sp,
+                                    color = ReelColors.Dim
+                                )
+                                if (upd.releaseNotes.isNotBlank()) {
+                                    Text(
+                                        text = upd.releaseNotes,
+                                        fontSize = 13.sp,
+                                        color = ReelColors.BodyText,
+                                        lineHeight = 19.sp
+                                    )
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                runCatching {
+                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(upd.downloadUrl)))
+                                }
+                                pendingUpdate = null
+                            }) {
+                                Text("立即更新", color = ReelColors.Lamp, fontWeight = FontWeight.Bold)
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { pendingUpdate = null }) {
+                                Text("暂不更新", color = ReelColors.Dim)
+                            }
+                        }
+                    )
+                }
             }
         }
     }

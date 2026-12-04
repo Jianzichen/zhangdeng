@@ -77,6 +77,7 @@ fun HomeSectionsSettingsScreen(
             .fillMaxSize()
             .background(ReelColors.Ink)
             .statusBarsPadding()
+            .navigationBarsPadding()
     ) {
         Row(
             modifier = Modifier

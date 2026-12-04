@@ -65,12 +65,24 @@ class MediaRepository @Inject constructor(
     private var homeRefreshBgJob: Job? = null
     private var posterUpgradeJob: Job? = null
     private val trendingStatusFlow = MutableStateFlow("")
-    private val globalTrendingFlow = MutableStateFlow<List<MediaItem>>(emptyList())
+    private val globalTrendingFlow = MutableStateFlow<Pair<List<MediaItem>, String>>(emptyList<MediaItem>() to "TMDB")
 
-    fun launchHomeRefreshInBackground(defaultTmdbApiKey: String) {
-        if (homeRefreshBgJob?.isActive == true) return
+    fun observeGlobalTrending(): Flow<Pair<List<MediaItem>, String>> = globalTrendingFlow.asStateFlow()
+
+    fun launchHomeRefreshInBackground(defaultTmdbApiKey: String, forceRestart: Boolean = true) {
+        if (forceRestart) {
+            homeRefreshBgJob?.cancel()
+            trendingRefreshJob?.cancel()
+        } else if (homeRefreshBgJob?.isActive == true) {
+            return
+        }
         homeRefreshBgJob = trendingBgScope.launch {
-            runCatching { refreshHomeInBackground(defaultTmdbApiKey = defaultTmdbApiKey) }
+            runCatching {
+                refreshHomeInBackground(
+                    defaultTmdbApiKey = defaultTmdbApiKey,
+                    manualRefresh = forceRestart
+                )
+            }
         }
     }
 
@@ -214,7 +226,7 @@ class MediaRepository @Inject constructor(
         healthCheckScheduler.clearSiteLivenessCache()
         homeAggregator.resetRotation()
         mediaMemoryCache.clear()
-        globalTrendingFlow.value = emptyList()
+        globalTrendingFlow.value = emptyList<MediaItem>() to "TMDB"
     }
 
     fun observeAllShortDramas(limit: Int = 200): Flow<List<MediaItem>> =
@@ -386,7 +398,7 @@ class MediaRepository @Inject constructor(
             }.distinctBy { it.media.id }
         }.flowOn(Dispatchers.IO)
 
-        sectionKey == "global_trending" -> globalTrendingFlow.map { list ->
+        sectionKey == "global_trending" -> globalTrendingFlow.map { (list, _) ->
             list.take(limit).map { item ->
                 item.also(::cacheMedia)
                 val badge = when {
@@ -1052,14 +1064,14 @@ class MediaRepository @Inject constructor(
             } else emptyList()
 
             if (tmdbList.isNotEmpty()) {
-                globalTrendingFlow.value = tmdbList
+                globalTrendingFlow.value = tmdbList to "TMDB"
                 tmdbList to "TMDB"
             } else {
                 val doubanList = runCatching {
                     doubanClient.fetchHotOverseas().take(36).onEach { cacheMedia(it) }
                 }.getOrDefault(emptyList())
                 if (doubanList.isNotEmpty()) {
-                    globalTrendingFlow.value = doubanList
+                    globalTrendingFlow.value = doubanList to "豆瓣热榜"
                 }
                 doubanList to "豆瓣热榜"
             }
@@ -1136,6 +1148,14 @@ class MediaRepository @Inject constructor(
                 }
                 launchHomeShelfPosterUpgradeInBackground(defaultTmdbApiKey)
                 runCatching { checkFollowedShowUpdates() }
+                // If trending still has low match count after Stage 2 populated Room, auto-retry once so user never needs manual refresh
+                val activeSnap = runCatching { trendingDao.getActiveSnapshot() }.getOrNull()
+                val matchedNow = if (activeSnap != null) {
+                    runCatching { trendingDao.getMatchedRecordsForSnapshot(activeSnap.snapshotId).size }.getOrDefault(0)
+                } else 0
+                if (matchedNow < 20 && trendingRefreshJob?.isActive != true) {
+                    launchTrendingRefreshInBackground(usableSites, defaultTmdbApiKey, manualRefresh = true)
+                }
             }
             null
         } else {
@@ -1174,6 +1194,14 @@ class MediaRepository @Inject constructor(
                 }
                 launchHomeShelfPosterUpgradeInBackground(defaultTmdbApiKey)
                 runCatching { checkFollowedShowUpdates() }
+                // If trending still has low match count after Stage 2 populated Room, auto-retry once so user never needs manual refresh
+                val activeSnap = runCatching { trendingDao.getActiveSnapshot() }.getOrNull()
+                val matchedNow = if (activeSnap != null) {
+                    runCatching { trendingDao.getMatchedRecordsForSnapshot(activeSnap.snapshotId).size }.getOrDefault(0)
+                } else 0
+                if (matchedNow < 20 && trendingRefreshJob?.isActive != true) {
+                    launchTrendingRefreshInBackground(usableSites, defaultTmdbApiKey, manualRefresh = true)
+                }
             }
             null
         }

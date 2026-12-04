@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 108 108" fill="none">
+  <defs>
+    <clipPath id="iconClip">
+      <rect x="0" y="0" width="108" height="108" rx="24" ry="24" />
+    </clipPath>
+    <radialGradient id="bgGrad" gradientUnits="userSpaceOnUse" cx="54" cy="60" r="62">
+      <stop offset="0%" stop-color="#2A221A" />
+      <stop offset="100%" stop-color="#16130F" />
+    </radialGradient>
+    <radialGradient id="glowGrad" gradientUnits="userSpaceOnUse" cx="54" cy="62" r="40">
+      <stop offset="0%" stop-color="#E9B872" stop-opacity="0.302" />
+      <stop offset="100%" stop-color="#E9B872" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="flameGrad" gradientUnits="userSpaceOnUse" x1="54" y1="22" x2="54" y2="84">
+      <stop offset="0%" stop-color="#F7DAA8" />
+      <stop offset="45%" stop-color="#E9B872" />
+      <stop offset="100%" stop-color="#D2914A" />
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#iconClip)">
+    <rect x="0" y="0" width="108" height="108" fill="url(#bgGrad)" />
+    <circle cx="54" cy="62" r="40" fill="url(#glowGrad)" />
+    <path d="M58,20C56.5,31 74,42 74,64C74,75.05 65.05,84 54,84C42.95,84 34,75.05 34,64C34,50 42,42 48,35C52,30.5 55,26 58,20Z" fill="url(#flameGrad)" />
+    <path d="M50,57.5L50,70.5L61,64Z" fill="#16130F" stroke="#16130F" stroke-width="3" stroke-linejoin="round" />
+  </g>
+</svg>

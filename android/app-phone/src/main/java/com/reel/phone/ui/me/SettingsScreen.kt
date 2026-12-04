@@ -35,23 +35,16 @@ import com.reel.core.data.MediaRepository
 import com.reel.core.database.prefs.ReelPreferences
 import com.reel.core.designsystem.theme.ReelColors
 import com.reel.phone.BuildConfig
+import com.reel.phone.update.AppUpdateChecker
+import com.reel.phone.update.AppUpdateInfo
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import org.json.JSONObject
 import java.io.File
 import javax.inject.Inject
-
-data class AppUpdateInfo(
-    val latestVersion: String,
-    val downloadUrl: String,
-    val releaseNotes: String = ""
-)
 
 data class SettingsUiState(
     val activeConfigName: String = "未导入",
@@ -69,7 +62,7 @@ class SettingsViewModel @Inject constructor(
     @ApplicationContext private val appContext: Context,
     private val repository: MediaRepository,
     private val prefs: ReelPreferences,
-    private val okHttpClient: OkHttpClient
+    private val updateChecker: AppUpdateChecker
 ) : ViewModel() {
     private val _cacheSizeText = MutableStateFlow("计算中…")
     private val _checkingUpdate = MutableStateFlow(false)
@@ -135,48 +128,12 @@ class SettingsViewModel @Inject constructor(
             _checkingUpdate.value = true
             _availableUpdate.value = null
             _updateStatusText.value = "正在从 GitHub 检查最新版本…"
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val req = Request.Builder()
-                        .url("https://api.github.com/repos/Jianzichen/zhangdeng/releases/latest")
-                        .header("Accept", "application/vnd.github+json")
-                        .header("User-Agent", "zhangdeng-android/${BuildConfig.VERSION_NAME}")
-                        .build()
-                    okHttpClient.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                        val body = resp.body?.string().orEmpty()
-                        val obj = JSONObject(body)
-                        val tag = obj.optString("tag_name", "").trim()
-                        val htmlUrl = obj.optString("html_url", "https://github.com/Jianzichen/zhangdeng/releases")
-                        val notes = obj.optString("body", "").trim()
-                        var apkUrl = htmlUrl
-                        val assets = obj.optJSONArray("assets")
-                        if (assets != null) {
-                            for (i in 0 until assets.length()) {
-                                val a = assets.optJSONObject(i) ?: continue
-                                if (a.optString("name", "").endsWith(".apk", ignoreCase = true)) {
-                                    val dl = a.optString("browser_download_url", "")
-                                    if (dl.isNotBlank()) {
-                                        apkUrl = dl
-                                        break
-                                    }
-                                }
-                            }
-                        }
-                        Triple(tag, apkUrl, notes)
-                    }
-                }
-            }
+            val result = updateChecker.checkLatest(BuildConfig.VERSION_NAME)
             _checkingUpdate.value = false
-            result.onSuccess { (tag, apkUrl, notes) ->
-                val remoteVer = tag.removePrefix("v").removePrefix("V")
-                if (remoteVer.isNotBlank() && compareVersions(remoteVer, BuildConfig.VERSION_NAME) > 0) {
-                    _availableUpdate.value = AppUpdateInfo(
-                        latestVersion = remoteVer,
-                        downloadUrl = apkUrl,
-                        releaseNotes = notes.lines().take(5).joinToString("\n")
-                    )
-                    _updateStatusText.value = "发现新版本 v$remoteVer"
+            result.onSuccess { upd ->
+                if (upd != null) {
+                    _availableUpdate.value = upd
+                    _updateStatusText.value = "发现新版本 v${upd.latestVersion}"
                 } else {
                     _updateStatusText.value = "当前已是最新版本（v${BuildConfig.VERSION_NAME}）"
                 }
@@ -189,18 +146,6 @@ class SettingsViewModel @Inject constructor(
     fun resetUpdateStatus() {
         _updateStatusText.value = null
         _availableUpdate.value = null
-    }
-
-    private fun compareVersions(a: String, b: String): Int {
-        val pa = a.split(".").map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
-        val pb = b.split(".").map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
-        val maxLen = maxOf(pa.size, pb.size)
-        for (i in 0 until maxLen) {
-            val va = pa.getOrElse(i) { 0 }
-            val vb = pb.getOrElse(i) { 0 }
-            if (va != vb) return va.compareTo(vb)
-        }
-        return 0
     }
 
     fun consumeMessage() {

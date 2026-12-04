@@ -78,13 +78,20 @@ class HomeViewModel @Inject constructor(
                 _state.update { it.copy(sectionPrefs = prefs) }
             }
         }
+        viewModelScope.launch {
+            repository.observeGlobalTrending().collect { (list, src) ->
+                if (list.isNotEmpty()) {
+                    _state.update { it.copy(globalTrending = list, globalTrendingSource = src) }
+                }
+            }
+        }
         // Cache-first: renders local Room aggregated cache immediately (Appendix §2)
         viewModelScope.launch {
             repository.observeHomeSections().collect { sections ->
                 val prevConfigId = _state.value.sections.activeConfigId
                 _state.update { it.copy(sections = sections) }
                 if (sections.hasSource && sections.activeConfigId != null && sections.activeConfigId != prevConfigId) {
-                    refreshInBackground()
+                    refreshInBackground(manualRefresh = prevConfigId != null)
                 }
             }
         }
