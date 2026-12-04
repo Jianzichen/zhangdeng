@@ -9,7 +9,24 @@
   一款极简暗调、纯净无广告的原生 Android 影视播放器（Kotlin + Jetpack Compose + Media3）。
 </p>
 
+<p align="center">
+  <a href="https://github.com/Jianzichen/zhangdeng/releases/latest">
+    <img src="https://img.shields.io/github/v/release/Jianzichen/zhangdeng?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&color=E9B872&labelColor=16130F&style=flat-square" alt="最新版本" />
+  </a>
+  <a href="https://github.com/Jianzichen/zhangdeng/releases">
+    <img src="https://img.shields.io/github/downloads/Jianzichen/zhangdeng/total?label=%E6%80%BB%E4%B8%8B%E8%BD%BD%E6%AC%A1%E6%95%B0&color=E9B872&labelColor=16130F&style=flat-square" alt="总下载次数" />
+  </a>
+  <img src="https://img.shields.io/badge/Android-8.0%2B-E9B872?labelColor=16130F&style=flat-square" alt="Android 8.0+" />
+</p>
+
 ---
+
+## 下载安装
+
+- **直接下载最新 APK（v0.2.0）**：[zhangdeng-v0.2.0-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/v0.2.0/zhangdeng-v0.2.0-release.apk)
+- **全部历史版本与更新日志**：[GitHub Releases](https://github.com/Jianzichen/zhangdeng/releases/latest)
+
+> 系统要求：Android 8.0 及以上。安装后可在 **「我的 → 右上角设置 → 关于 → 检查更新」** 一键检测新版本。
 
 ## 免责声明
 **掌灯为纯壳本地播放器工具，不内置、不提供、不托管任何影视片源或内容。** 所有影视源配置均由用户自行导入，请确保所导入的外部配置来源合法合规。
