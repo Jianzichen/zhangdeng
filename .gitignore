@@ -1,0 +1,22 @@
+# Local agent skills / IDE
+.agents/
+.idea/
+.vscode/
+*.iml
+
+# Android / Gradle build outputs & secrets
+.gradle/
+**/build/
+local.properties
+**/local.properties
+*.apk
+*.aab
+*.keystore
+*.jks
+captures/
+.cxx/
+
+# OS & logs
+.DS_Store
+Thumbs.db
+*.log

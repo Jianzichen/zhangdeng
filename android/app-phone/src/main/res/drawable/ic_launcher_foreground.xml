@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 掌灯 Lamplit：灯焰 + 焰心播放键 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:pathData="M58,20C56.5,31 74,42 74,64C74,75.05 65.05,84 54,84C42.95,84 34,75.05 34,64C34,50 42,42 48,35C52,30.5 55,26 58,20Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54"
+                android:startY="22"
+                android:endX="54"
+                android:endY="84">
+                <item android:offset="0" android:color="#FFF7DAA8" />
+                <item android:offset="0.45" android:color="#FFE9B872" />
+                <item android:offset="1" android:color="#FFD2914A" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:fillColor="#FF16130F"
+        android:strokeColor="#FF16130F"
+        android:strokeWidth="3"
+        android:strokeLineJoin="round"
+        android:pathData="M50,57.5L50,70.5L61,64Z" />
+</vector>

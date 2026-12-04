@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>掌灯 Lamplit 图标预览</title>
+<style>
+  :root{--ink:#16130F;--ink2:#1F1B16;--paper:#EFE7DA;--dim:#A0968A;--lamp:#E9B872;--line:rgba(239,231,218,.12)}
+  *{box-sizing:border-box;margin:0}
+  body{width:1440px;height:900px;background:var(--ink);color:var(--paper);font-family:"Noto Sans SC","Source Han Sans SC","Microsoft YaHei",sans-serif;display:grid;grid-template-columns:560px 1fr;}
+  .hero{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:40px;border-right:1px solid var(--line)}
+  .hero img{width:300px;height:300px;border-radius:68px;box-shadow:0 30px 80px rgba(0,0,0,.6)}
+  .word{text-align:center}
+  .word h1{font-family:"Noto Serif SC","Source Han Serif SC","SimSun",serif;font-weight:900;font-size:72px;letter-spacing:12px}
+  .word p{margin-top:10px;font-size:18px;letter-spacing:10px;color:var(--lamp)}
+  .word small{display:block;margin-top:14px;color:var(--dim);font-size:15px;letter-spacing:2px}
+  .right{padding:64px 72px;display:flex;flex-direction:column;gap:44px}
+  h2{font-size:13px;letter-spacing:4px;color:var(--dim);font-weight:500;margin-bottom:18px}
+  .row{display:flex;align-items:flex-end;gap:36px}
+  .cell{display:flex;flex-direction:column;align-items:center;gap:10px;font-size:12px;color:var(--dim)}
+  .sq{border-radius:23%}.ci{border-radius:50%}.tear{border-radius:50% 50% 50% 12%}
+  .mono{position:relative;border-radius:50%;background:#3B4A3F;display:grid;place-items:center}
+  .mono svg{width:100%;height:100%}
+  .home{width:100%;height:250px;border-radius:14px;padding:30px 22px;display:flex;gap:22px;align-items:flex-start;background:linear-gradient(135deg,#5a6e8a,#c9a27a 60%,#e8d6bc)}
+  .home.dark{background:linear-gradient(135deg,#0d0f14,#2b2f3a)}
+  .app{display:flex;flex-direction:column;align-items:center;gap:8px;font-size:13px;color:#fff;text-shadow:0 1px 3px rgba(0,0,0,.5)}
+  .app .ic{width:64px;height:64px;border-radius:50%;overflow:hidden}
+  .app .ic.o{background:#ddd}
+  .app .ic.o2{background:#3a7bd5}.app .ic.o3{background:#e04a3f}.app .ic.o4{background:#2fb36a}
+  .pair{display:flex;gap:24px}.pair>div{flex:1;min-width:0}
+</style></head><body>
+<section class="hero">
+  <img src="icon-master.svg" alt="">
+  <div class="word"><h1>掌灯</h1><p>LAMPLIT</p><small>自带片源，为你掌一盏放映灯</small></div>
+</section>
+<section class="right">
+  <div><h2>不同启动器遮罩 · 尺寸</h2>
+    <div class="row">
+      <div class="cell"><img class="sq" src="icon-master.svg" width="120" height="120">方圆 120</div>
+      <div class="cell"><img class="ci" src="icon-master.svg" width="120" height="120">圆形 120</div>
+      <div class="cell"><img class="tear" src="icon-master.svg" width="120" height="120">水滴 120</div>
+      <div class="cell"><div class="mono" style="width:120px;height:120px"><svg viewBox="0 0 108 108"><path fill="#CFE3D2" fill-rule="evenodd" d="M58,20C56.5,31 74,42 74,64C74,75.05 65.05,84 54,84C42.95,84 34,75.05 34,64C34,50 42,42 48,35C52,30.5 55,26 58,20Z M48.5,57.5C48.5,55.6 50.4,54.6 52,55.6L61.9,61.5C63.5,62.5 63.5,65.5 61.9,66.5L52,72.4C50.4,73.4 48.5,72.4 48.5,70.5Z"/></svg></div>主题图标</div>
+      <div class="cell"><img class="ci" src="icon-master.svg" width="48" height="48">48</div>
+      <div class="cell"><img class="ci" src="icon-master.svg" width="32" height="32">32</div>
+      <div class="cell"><img class="ci" src="icon-master.svg" width="20" height="20">20</div>
+    </div></div>
+  <div class="pair">
+    <div><h2>浅色壁纸</h2><div class="home">
+      <div class="app"><div class="ic o2"></div>相册</div>
+      <div class="app"><div class="ic"><img src="icon-master.svg" width="64" height="64"></div>掌灯</div>
+      <div class="app"><div class="ic o3"></div>音乐</div>
+      <div class="app"><div class="ic o4"></div>地图</div></div></div>
+    <div><h2>深色壁纸</h2><div class="home dark">
+      <div class="app"><div class="ic o2"></div>相册</div>
+      <div class="app"><div class="ic"><img src="icon-master.svg" width="64" height="64"></div>掌灯</div>
+      <div class="app"><div class="ic o3"></div>音乐</div>
+      <div class="app"><div class="ic o4"></div>地图</div></div></div>
+  </div>
+</section>
+</body></html>

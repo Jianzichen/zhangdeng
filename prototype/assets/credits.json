@@ -1,0 +1,92 @@
+{
+  "mood": {},
+  "chungking": {
+    "poster": "chungking-poster.jpg",
+    "posterSource": "en.wikipedia.org/wiki/Chungking_Express",
+    "backdrop": "chungking-bg.jpg",
+    "backdropSource": "File:Mong Kok Neon Signs Night (48127904386).jpg",
+    "backdropCredit": "Benh LIEU SONG from Torcy, France / CC BY-SA 2.0"
+  },
+  "farewell": {
+    "poster": "farewell-poster.jpg",
+    "posterSource": "en.wikipedia.org/wiki/Farewell_My_Concubine_(film)"
+  },
+  "yiyi": {
+    "poster": "yiyi-poster.jpg",
+    "posterSource": "en.wikipedia.org/wiki/Yi_Yi",
+    "backdrop": "yiyi-bg.jpg",
+    "backdropSource": "File:National Taxation Bureau of Taipei and Taipei Zhonghua Building at night (54254153059).jpg",
+    "backdropCredit": "xiangyang17 / CC BY 2.0"
+  },
+  "bullets": {
+    "poster": "bullets-poster.jpg",
+    "posterSource": "en.wikipedia.org/wiki/Let_the_Bullets_Fly",
+    "backdrop": "bullets-bg.jpg",
+    "backdropSource": "File:Locomotive engineering - a practical journal of railway motive power and rolling stock (1900) (14757620114).jpg",
+    "backdropCredit": "Internet Archive Book Images / No restrictions"
+  },
+  "dune": {
+    "poster": "dune-poster.jpeg",
+    "posterSource": "en.wikipedia.org/wiki/Dune:_Part_Two",
+    "backdrop": "dune-bg.jpg",
+    "backdropSource": "File:Sand dunes, Libyan Desert, Dakhla Oasis, Egypt.jpg",
+    "backdropCredit": "Vyacheslav Argenberg / CC BY 4.0"
+  },
+  "br2049": {},
+  "parasite": {
+    "poster": "parasite-poster.png",
+    "posterSource": "en.wikipedia.org/wiki/Parasite_(2019_film)",
+    "backdrop": "parasite-bg.jpg",
+    "backdropSource": "File:Streets of Seoul - Flickr - Sergiy Galyonkin.jpg",
+    "backdropCredit": "Sergiy Galyonkin from Raleigh, USA / CC BY-SA 4.0"
+  },
+  "sister": {
+    "poster": "sister-poster.jpeg",
+    "posterSource": "en.wikipedia.org/wiki/Our_Little_Sister"
+  },
+  "sunrise": {
+    "poster": "sunrise-poster.jpg",
+    "posterSource": "en.wikipedia.org/wiki/Before_Sunrise"
+  },
+  "blossoms": {
+    "poster": "blossoms-poster.webp",
+    "posterSource": "en.wikipedia.org/wiki/Blossoms_Shanghai",
+    "backdrop": "blossoms-bg.jpg",
+    "backdropSource": "File:Shanghai bund – Panorama (Greg Zaal via Poly Haven).jpg",
+    "backdropCredit": "Greg Zaal / CC0"
+  },
+  "perfect": {
+    "poster": "perfect-poster.jpg",
+    "posterSource": "en.wikipedia.org/wiki/Perfect_Days",
+    "backdrop": "perfect-bg.jpg",
+    "backdropSource": "File:Rise and Shine (10234259745).jpg",
+    "backdropCredit": "Takashi Hososhima from Tokyo, Japan / CC BY-SA 2.0"
+  },
+  "anatomy": {
+    "poster": "anatomy-poster.jpg",
+    "posterSource": "en.wikipedia.org/wiki/Anatomy_of_a_Fall"
+  },
+  "season": {
+    "poster": "season-poster.jpg",
+    "posterSource": "en.wikipedia.org/wiki/The_Long_Season",
+    "backdrop": "season-bg.jpg",
+    "backdropSource": "File:Europe and other continents (1901) (14576899410).jpg",
+    "backdropCredit": "Internet Archive Book Images / No restrictions"
+  },
+  "burning": {
+    "backdrop": "burning-bg.jpg",
+    "backdropSource": "File:Kirchspiel, Rödder, Mäusescheune -- 2014 -- 2915-19.jpg",
+    "backdropCredit": "Dietmar Rabich / CC BY-SA 4.0"
+  },
+  "pastlives": {
+    "poster": "pastlives-poster.png",
+    "posterSource": "en.wikipedia.org/wiki/Past_Lives_(film)",
+    "backdrop": "pastlives-bg.jpg",
+    "backdropSource": "File:Skylight in the abandoned City Hall Station (32155).jpg",
+    "backdropCredit": "Rhododendrites / CC BY-SA 4.0"
+  },
+  "shoplifters": {
+    "poster": "shoplifters-poster.jpg",
+    "posterSource": "en.wikipedia.org/wiki/Shoplifters"
+  }
+}

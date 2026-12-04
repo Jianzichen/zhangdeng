@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>掌灯 · 视觉稿总览</title>
+<link rel="stylesheet" href="assets/base.css">
+<style>
+  html, body { min-height: 100%; }
+  body { background: var(--ink); color: var(--paper); font-family: var(--sans); display: grid; place-items: center; padding: 48px 24px; }
+  .wrap { width: 100%; max-width: 960px; }
+  header { margin-bottom: 48px; }
+  header p.k { font-size: 13px; color: var(--lamp); margin-bottom: 12px; letter-spacing: .08em; }
+  header h1 { font-family: var(--serif); font-size: clamp(36px, 5vw, 56px); font-weight: 900; letter-spacing: .06em; line-height: 1.15; }
+  header p.sub { margin-top: 14px; font-size: 15px; line-height: 1.8; color: var(--dim); max-width: 42em; }
+
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 24px; }
+  .card { position: relative; display: flex; flex-direction: column; justify-content: space-between; min-height: 290px; padding: 30px; border-radius: 6px;
+    background: var(--ink-2); border: 1px solid var(--line); text-decoration: none; color: inherit; transition: border-color .22s var(--ease), transform .22s var(--ease); }
+  .card:hover { border-color: rgba(233, 184, 114, .55); transform: translateY(-3px); }
+  .card .tag { font-size: 12px; color: var(--dim); margin-bottom: 12px; }
+  .card h2 { font-family: var(--serif); font-size: 28px; font-weight: 900; letter-spacing: .04em; margin-bottom: 10px; }
+  .card p { font-size: 14px; line-height: 1.75; color: var(--dim); }
+  .card .foot { margin-top: 28px; display: flex; align-items: center; justify-content: space-between; font-size: 13.5px; color: var(--lamp); }
+  .card .links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+  .card .links span { font-size: 12px; padding: 4px 10px; border-radius: 3px; background: rgba(239, 231, 218, .06); color: var(--dim); }
+
+  .notes { margin-top: 40px; padding-top: 24px; border-top: 1px solid var(--line); display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 20px; font-size: 13px; color: var(--dim); line-height: 1.75; }
+  .notes b { display: block; color: var(--paper); font-weight: 500; margin-bottom: 4px; }
+</style>
+</head>
+<body>
+<main class="wrap">
+  <header>
+    <p class="k">可点击 HTML 视觉稿 · Android 手机 + TV</p>
+    <h1>掌灯</h1>
+    <p class="sub">一个不内置资源的影视与直播播放器外壳。参考 Plex 的信息架构、MUBI 的编辑式首页排版，以及 Letterboxd 的详情页与本地观影日记。</p>
+  </header>
+
+  <section class="cards">
+    <a class="card" href="phone.html">
+      <div>
+        <div class="tag">Android 手机 · 触屏交互</div>
+        <h2>手机版</h2>
+        <p>竖屏浏览与横屏播放器。支持首页今日一片、专题横滑、电影/剧集详情、豆瓣评分分布、线路切换、片库筛选、聚合搜索、直播节目单与源管理。</p>
+        <div class="links">
+          <span>首页</span><span>详情页</span><span>横屏播放器</span><span>片库</span><span>直播</span><span>我的</span><span>源管理</span>
+        </div>
+      </div>
+      <div class="foot"><span>打开手机版视觉稿</span><span>进入</span></div>
+    </a>
+
+    <a class="card" href="tv.html">
+      <div>
+        <div class="tag">Android TV · 遥控器焦点交互</div>
+        <h2>TV 版</h2>
+        <p>10 英尺大屏体验（1920×1080 自动缩放）。完整支持键盘方向键、Enter 确认、Esc 返回；首页焦点联动全屏剧照，直播支持上下键换台与三栏 EPG，源管理支持手机扫码导入。</p>
+        <div class="links">
+          <span>方向键导航</span><span>全屏剧照联动</span><span>选集/线路侧栏</span><span>三栏直播</span><span>扫码导源</span>
+        </div>
+      </div>
+      <div class="foot"><span>打开 TV 版视觉稿</span><span>进入</span></div>
+    </a>
+  </section>
+
+  <section class="notes">
+    <div><b>视觉基调</b>暖黑底色（#16130F）+ 字幕纸色文字（#EFE7DA）+ 唯一强调色放映灯琥珀（#E9B872），衬线标题配合克制留白。</div>
+    <div><b>当前范围</b>按已确认方案：仅 Android（手机 + TV），社交评分先不做（纯本地打分、看过、想看、观影日记）。</div>
+    <div><b>素材说明</b>片名与评分为示意数据；海报与背景剧照仅作原型占位，正式版由 TMDB 匹配层实时拉取。</div>
+  </section>
+</main>
+</body>
+</html>

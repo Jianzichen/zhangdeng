@@ -1,0 +1,15 @@
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,SourceFile,LineNumberTable
+-keep class kotlinx.serialization.** { *; }
+-keep class com.reel.core.model.** { *; }
+-keep class com.reel.core.source.spider.** { *; }
+-keep class com.github.catvod.** { *; }
+-keep class com.google.gson.** { *; }
+-keep class org.jsoup.** { *; }
+-keep class org.json.** { *; }
+-keep class okhttp3.** { *; }
+-keep class okio.** { *; }
+-keep class androidx.media3.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn org.jsoup.**
+-dontwarn com.github.catvod.**

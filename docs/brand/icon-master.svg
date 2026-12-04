@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="1024" height="1024">
+  <!-- 掌灯 Lamplit — 主图标母版（108×108 自适应图标网格，安全区 66dp 居中） -->
+  <defs>
+    <radialGradient id="bg" cx="54" cy="60" r="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#2A221A"/>
+      <stop offset="1" stop-color="#16130F"/>
+    </radialGradient>
+    <radialGradient id="glow" cx="54" cy="62" r="40" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#E9B872" stop-opacity="0.30"/>
+      <stop offset="1" stop-color="#E9B872" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="flame" x1="0" y1="22" x2="0" y2="84" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#F7DAA8"/>
+      <stop offset="0.45" stop-color="#E9B872"/>
+      <stop offset="1" stop-color="#D2914A"/>
+    </linearGradient>
+  </defs>
+  <rect width="108" height="108" fill="url(#bg)"/>
+  <circle cx="54" cy="62" r="40" fill="url(#glow)"/>
+  <!-- 灯焰：顶端微向右偏，像被气流轻轻带动 -->
+  <path d="M58 20 C56.5 31 74 42 74 64 C74 75.05 65.05 84 54 84 C42.95 84 34 75.05 34 64 C34 50 42 42 48 35 C52 30.5 55 26 58 20 Z" fill="url(#flame)"/>
+  <!-- 焰心里的播放键（负形） -->
+  <path d="M50 57.5 L50 70.5 L61 64 Z" fill="#16130F" stroke="#16130F" stroke-width="3" stroke-linejoin="round"/>
+</svg>

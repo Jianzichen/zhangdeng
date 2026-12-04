@@ -1,0 +1,1701 @@
+package com.reel.core.data
+
+import com.reel.core.data.home.HealthCheckScheduler
+import com.reel.core.data.home.HomeAggregator
+import com.reel.core.database.dao.*
+import com.reel.core.database.entity.*
+import com.reel.core.database.export.DiaryCsvExporter
+import com.reel.core.database.prefs.ReelPreferences
+import com.reel.core.live.LivePlaylistParser
+import com.reel.core.live.XmltvEpgParser
+import com.reel.core.metadata.HomeFeedGenerator
+import com.reel.core.metadata.MetadataEnricher
+import com.reel.core.metadata.TitleCleaner
+import com.reel.core.model.*
+import com.reel.core.source.aggregate.SourceAggregator
+import com.reel.core.source.config.TvBoxConfigParser
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.ConcurrentHashMap
+import javax.inject.Inject
+import javax.inject.Singleton
+
+@Singleton
+class MediaRepository @Inject constructor(
+    private val historyDao: HistoryDao,
+    private val diaryDao: DiaryDao,
+    private val watchlistDao: WatchlistDao,
+    private val customListDao: CustomListDao,
+    private val sourceConfigDao: SourceConfigDao,
+    private val aggregatedHomeDao: AggregatedHomeDao,
+    private val playabilityDao: PlayabilityDao,
+    private val trendingDao: TrendingDao,
+    private val prefs: ReelPreferences,
+    private val sourceAggregator: SourceAggregator,
+    private val metadataEnricher: MetadataEnricher,
+    private val homeFeedGenerator: HomeFeedGenerator,
+    private val homeAggregator: HomeAggregator,
+    private val healthCheckScheduler: HealthCheckScheduler,
+    private val trendingMatcher: com.reel.core.data.trending.TrendingMatcher,
+    private val playabilityProbe: com.reel.core.source.probe.PlayabilityProbe,
+    private val tmdbClient: com.reel.core.metadata.TmdbClient,
+    private val doubanClient: com.reel.core.metadata.DoubanClient,
+    private val okHttpClient: OkHttpClient,
+    private val followedUpdateNotifier: com.reel.core.data.notify.FollowedUpdateNotifier
+) {
+    private val json = Json { ignoreUnknownKeys = true }
+    private val mediaMemoryCache = ConcurrentHashMap<String, MediaItem>()
+    private val trendingBgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var trendingRefreshJob: Job? = null
+    private var homeRefreshBgJob: Job? = null
+    private var posterUpgradeJob: Job? = null
+    private val trendingStatusFlow = MutableStateFlow("")
+    private val globalTrendingFlow = MutableStateFlow<List<MediaItem>>(emptyList())
+
+    fun launchHomeRefreshInBackground(defaultTmdbApiKey: String) {
+        if (homeRefreshBgJob?.isActive == true) return
+        homeRefreshBgJob = trendingBgScope.launch {
+            runCatching { refreshHomeInBackground(defaultTmdbApiKey = defaultTmdbApiKey) }
+        }
+    }
+
+    fun cacheMedia(item: MediaItem) {
+        mediaMemoryCache[item.id] = item
+    }
+
+    fun getCachedMedia(id: String): MediaItem? = mediaMemoryCache[id]
+
+    suspend fun getMediaById(id: String): MediaItem? {
+        mediaMemoryCache[id]?.let { return it }
+        aggregatedHomeDao.getFilm(id)?.toMediaItem()?.also(::cacheMedia)?.let { return it }
+        watchlistDao.getByMediaId(id)?.let { w ->
+            return MediaItem(
+                id = w.mediaId,
+                title = w.title,
+                year = w.year,
+                kind = runCatching { MediaKind.valueOf(w.kind) }.getOrDefault(MediaKind.SERIES),
+                posterUrl = w.posterUrl,
+                remarks = w.latestRemarks.ifBlank { w.lastKnownRemarks }
+            ).also(::cacheMedia)
+        }
+        diaryDao.getByMediaId(id)?.let { d ->
+            return MediaItem(
+                id = d.mediaId,
+                title = d.title,
+                year = d.year,
+                posterUrl = d.posterUrl
+            ).also(::cacheMedia)
+        }
+        historyDao.getByMediaId(id)?.let { h ->
+            return MediaItem(
+                id = h.mediaId,
+                title = h.title,
+                posterUrl = h.posterUrl,
+                backdropUrl = h.backdropUrl
+            ).also(::cacheMedia)
+        }
+        return null
+    }
+
+    fun observeSearchHistory(): Flow<List<String>> = prefs.searchHistory
+
+    suspend fun addSearchHistory(keyword: String) = prefs.addSearchHistory(keyword)
+
+    suspend fun removeSearchHistory(keyword: String) = prefs.removeSearchHistory(keyword)
+
+    suspend fun clearSearchHistory() = prefs.clearSearchHistory()
+
+    fun observeFollowedShows(): Flow<List<FollowedShow>> =
+        watchlistDao.observeAll().map { list ->
+            list.map { w ->
+                FollowedShow(
+                    mediaId = w.mediaId,
+                    title = w.title,
+                    year = w.year,
+                    posterUrl = w.posterUrl,
+                    kind = w.kind,
+                    lastKnownRemarks = w.lastKnownRemarks,
+                    latestRemarks = w.latestRemarks,
+                    hasUpdate = w.hasUpdate,
+                    addedAt = w.addedAt
+                )
+            }
+        }
+
+    fun observeHomeSectionPrefs(): Flow<List<HomeSectionPref>> = prefs.homeSectionPrefs
+
+    suspend fun saveHomeSectionPrefs(sections: List<HomeSectionPref>) = prefs.saveHomeSectionPrefs(sections)
+
+    suspend fun resetHomeSectionPrefs() = prefs.resetHomeSectionPrefs()
+
+    suspend fun unfollowShow(mediaId: String) {
+        watchlistDao.delete(mediaId)
+    }
+
+    suspend fun clearFollowedShows() {
+        watchlistDao.clearAll()
+    }
+
+    suspend fun removeDiaryEntry(mediaId: String) {
+        diaryDao.deleteByMediaId(mediaId)
+    }
+
+    suspend fun clearDiary() {
+        diaryDao.clearAll()
+    }
+
+    suspend fun markFollowedShowSeen(mediaId: String, currentRemarks: String) {
+        val existing = watchlistDao.getByMediaId(mediaId) ?: return
+        val seen = currentRemarks.ifBlank { existing.latestRemarks.ifBlank { existing.lastKnownRemarks } }
+        watchlistDao.markUpdateSeen(mediaId, seen)
+    }
+
+    suspend fun checkFollowedShowUpdates() {
+        val followed = watchlistDao.getAll()
+        if (followed.isEmpty()) return
+        val newlyUpdated = mutableListOf<FollowedShow>()
+        for (item in followed) {
+            val film = aggregatedHomeDao.getFilm(item.mediaId) ?: continue
+            val freshRemarks = film.latestRemarks.trim()
+            if (freshRemarks.isNotBlank() && freshRemarks != item.lastKnownRemarks.trim()) {
+                val isNewTrigger = !item.hasUpdate || freshRemarks != item.latestRemarks.trim()
+                watchlistDao.updateProgressStatus(item.mediaId, freshRemarks, hasUpdate = true)
+                if (isNewTrigger) {
+                    newlyUpdated += FollowedShow(
+                        mediaId = item.mediaId,
+                        title = item.title,
+                        year = item.year,
+                        posterUrl = item.posterUrl,
+                        kind = item.kind,
+                        lastKnownRemarks = item.lastKnownRemarks,
+                        latestRemarks = freshRemarks,
+                        hasUpdate = true,
+                        addedAt = item.addedAt
+                    )
+                }
+            }
+        }
+        if (newlyUpdated.isNotEmpty()) {
+            followedUpdateNotifier.notifyUpdatedShows(newlyUpdated)
+        }
+    }
+
+    suspend fun removeContinueWatching(mediaId: String) {
+        historyDao.delete(mediaId)
+    }
+
+    suspend fun clearWatchHistory() {
+        historyDao.clearAll()
+    }
+
+    suspend fun clearTransientCaches() {
+        homeRefreshBgJob?.cancel()
+        trendingRefreshJob?.cancel()
+        aggregatedHomeDao.clearFilms()
+        aggregatedHomeDao.clearSourceEntries()
+        aggregatedHomeDao.clearRoutes()
+        trendingDao.clearAllMatchRecords()
+        trendingDao.clearAllSnapshots()
+        healthCheckScheduler.clearSiteLivenessCache()
+        homeAggregator.resetRotation()
+        mediaMemoryCache.clear()
+        globalTrendingFlow.value = emptyList()
+    }
+
+    fun observeAllShortDramas(limit: Int = 200): Flow<List<MediaItem>> =
+        combine(
+            sourceConfigDao.observeAll(),
+            aggregatedHomeDao.observeShortDramas(limit)
+        ) { cfgs, list ->
+            if (cfgs.none { it.isActive }) return@combine emptyList()
+            list.filterNot { e ->
+                val meta = "${e.title} ${e.unifiedCategory} ${e.posterUrl.orEmpty()} ${e.contentKindReason}"
+                com.reel.core.data.home.CategoryMapper.isBilibiliText(meta) ||
+                    com.reel.core.data.home.CategoryMapper.isRankListPlaceholderTitle(e.title) ||
+                    com.reel.core.data.home.CategoryMapper.isHongGuoSite(e.mergeKey, e.title)
+            }.map { it.toMediaItem().also(::cacheMedia) }
+        }
+
+    /**
+     * Refreshes short dramas from CMS short-drama categories (e.g. 量子/非凡 短剧)
+     * and non-HongGuo, non-Bilibili dedicated short-drama Type 3 sites.
+     */
+    suspend fun refreshShortDramasFromSources(): Int {
+        val cfg = getActiveConfig() ?: return 0
+        val usable = cfg.supportedSites().filterNot { site ->
+            isCloudOrMetaSite(site) ||
+                com.reel.core.data.home.CategoryMapper.isHongGuoSite(site.key, site.name, site.api) ||
+                com.reel.core.data.home.CategoryMapper.isBilibiliText("${site.key} ${site.name} ${site.api}")
+        }
+        val cmsSites = usable.filter { it.type == 0 || it.type == 1 }
+        val shortType3Sites = usable.filter { site ->
+            site.type == 3 && com.reel.core.data.home.CategoryMapper.isShortDramaSite(site.key, site.name)
+        }
+        var totalMerged = 0
+        if (cmsSites.isNotEmpty()) {
+            val cmsSummary = homeAggregator.aggregateFromSites(
+                sites = cmsSites,
+                perSiteTimeoutMs = 8_000L,
+                pagesPerSite = 3,
+                overallTimeoutMs = 10_000L,
+                maxItemsPerSite = 60,
+                maxCategoriesPerSite = 3,
+                categoryNameFilter = { catName ->
+                    val lower = catName.lowercase()
+                    lower.contains("短剧") || lower.contains("微短剧") || lower.contains("爽剧") || lower.contains("漫剧")
+                }
+            )
+            totalMerged = cmsSummary.mergedFilmCount
+        }
+        if (shortType3Sites.isNotEmpty()) {
+            val t3Summary = homeAggregator.aggregateFromSites(
+                sites = shortType3Sites,
+                perSiteTimeoutMs = 8_000L,
+                pagesPerSite = 3,
+                overallTimeoutMs = 12_000L,
+                maxItemsPerSite = 60,
+                maxCategoriesPerSite = 4
+            )
+            totalMerged = t3Summary.mergedFilmCount
+        }
+        return totalMerged
+    }
+
+    fun observeAggregatedLibrary(category: String? = null, limit: Int = 300): Flow<List<MediaItem>> {
+        val source = when {
+            category.isNullOrBlank() || category == "全部" -> aggregatedHomeDao.observeAggregatedLibrary(limit)
+            category == "动漫" -> aggregatedHomeDao.observeByContentKind(ContentKind.ANIME.name, limit)
+            else -> aggregatedHomeDao.observeByCategory(category, limit)
+        }
+        return source.map { list ->
+            list.filterNot { e ->
+                e.isShortDrama ||
+                    com.reel.core.data.home.CategoryMapper.isLikelyShortDrama(e.unifiedCategory, e.title, e.latestRemarks)
+            }.map { it.toMediaItem().also(::cacheMedia) }
+        }
+    }
+
+    /**
+     * Searches non-short-drama films across enabled clean video sources (for Library search).
+     */
+    suspend fun searchLibraryNonShortDramas(keyword: String): List<MediaItem> {
+        val hits = searchAcrossSources(keyword)
+        return hits.mapNotNull { vod ->
+            val fromShortSite = vod.routes.isNotEmpty() && vod.routes.all { r ->
+                com.reel.core.data.home.CategoryMapper.isShortDramaSite(r.siteKey, r.siteName)
+            }
+            val likelyShort = fromShortSite ||
+                com.reel.core.data.home.CategoryMapper.isLikelyShortDrama("", vod.title, vod.remarks)
+            if (likelyShort) return@mapNotNull null
+            MediaItem(
+                id = "lib_agg:${vod.normalizedTitle}",
+                title = vod.title,
+                year = vod.year,
+                kind = vod.kind,
+                posterUrl = vod.posterUrl,
+                routes = vod.routes,
+                remarks = vod.remarks,
+                isShortDrama = false
+            ).also(::cacheMedia)
+        }
+    }
+
+    /**
+     * Searches strictly short dramas by title across enabled clean video sources (for ShortDrama search).
+     */
+    suspend fun searchShortDramasOnline(keyword: String): List<MediaItem> {
+        val kw = keyword.trim()
+        if (kw.isBlank()) return emptyList()
+        val cfg = getActiveConfig() ?: return emptyList()
+        val targetSites = cfg.supportedSites().filter { site ->
+            if (!isCleanVideoSearchSite(site)) return@filter false
+            site.type == 0 || site.type == 1 ||
+                com.reel.core.data.home.CategoryMapper.isShortDramaSite(site.key, site.name)
+        }
+        if (targetSites.isEmpty()) return emptyList()
+        val hits = sourceAggregator.searchAll(targetSites, kw, perSiteTimeoutMs = 6_000L)
+        return hits.mapNotNull { vod ->
+            if (!vod.title.contains(kw, ignoreCase = true)) return@mapNotNull null
+            val nonCloud = vod.routes.filterNot(com.reel.core.source.adapter.CloudDriveClassifier::isCloudRoute)
+            if (nonCloud.isEmpty()) return@mapNotNull null
+            val fromShortSite = nonCloud.any { r ->
+                com.reel.core.data.home.CategoryMapper.isShortDramaSite(r.siteKey, r.siteName)
+            }
+            val likelyShort = fromShortSite ||
+                com.reel.core.data.home.CategoryMapper.isLikelyShortDrama("", vod.title, vod.remarks)
+            if (!likelyShort) return@mapNotNull null
+            MediaItem(
+                id = "sd_agg:${vod.normalizedTitle}",
+                title = vod.title,
+                year = vod.year,
+                kind = vod.kind,
+                posterUrl = vod.posterUrl,
+                routes = nonCloud,
+                remarks = vod.remarks,
+                rawCategory = "短剧漫剧",
+                isShortDrama = true
+            ).also(::cacheMedia)
+        }
+    }
+
+    fun observeSectionCards(sectionKey: String, limit: Int = 200): Flow<List<TrendingCardItem>> = when {
+        sectionKey == "trending_tv" -> trendingDao.observeActiveMatchedRecords(TrendingKind.TV.name, limit).map { recs ->
+            recs.mapNotNull { rec ->
+                val film = rec.matchedMergeKey?.let { aggregatedHomeDao.getFilm(it) } ?: return@mapNotNull null
+                if (film.playableSourceCount <= 0) return@mapNotNull null
+                TrendingCardItem(film.toMediaItem().also(::cacheMedia), rec.badgeText, rec.trendScore, rec.platformCount, rec.bestRank)
+            }.distinctBy { it.media.id }
+        }.flowOn(Dispatchers.IO)
+
+        sectionKey == "trending_movie" -> trendingDao.observeActiveMatchedRecords(TrendingKind.MOVIE.name, limit).map { recs ->
+            recs.mapNotNull { rec ->
+                val film = rec.matchedMergeKey?.let { aggregatedHomeDao.getFilm(it) } ?: return@mapNotNull null
+                if (film.playableSourceCount <= 0) return@mapNotNull null
+                TrendingCardItem(film.toMediaItem().also(::cacheMedia), rec.badgeText, rec.trendScore, rec.platformCount, rec.bestRank)
+            }.distinctBy { it.media.id }
+        }.flowOn(Dispatchers.IO)
+
+        sectionKey == "trending_anime" -> trendingDao.observeActiveMatchedRecords(TrendingKind.ANIME.name, limit).map { recs ->
+            recs.mapNotNull { rec ->
+                val film = rec.matchedMergeKey?.let { aggregatedHomeDao.getFilm(it) } ?: return@mapNotNull null
+                if (film.playableSourceCount <= 0) return@mapNotNull null
+                TrendingCardItem(film.toMediaItem().also(::cacheMedia), rec.badgeText, rec.trendScore, rec.platformCount, rec.bestRank)
+            }.distinctBy { it.media.id }
+        }.flowOn(Dispatchers.IO)
+
+        sectionKey == "trending_kids" -> trendingDao.observeActiveMatchedRecords(TrendingKind.KIDS.name, limit).map { recs ->
+            recs.mapNotNull { rec ->
+                val film = rec.matchedMergeKey?.let { aggregatedHomeDao.getFilm(it) } ?: return@mapNotNull null
+                if (film.playableSourceCount <= 0) return@mapNotNull null
+                TrendingCardItem(film.toMediaItem().also(::cacheMedia), rec.badgeText, rec.trendScore, rec.platformCount, rec.bestRank)
+            }.distinctBy { it.media.id }
+        }.flowOn(Dispatchers.IO)
+
+        sectionKey == "global_trending" -> globalTrendingFlow.map { list ->
+            list.take(limit).map { item ->
+                item.also(::cacheMedia)
+                val badge = when {
+                    item.externalRatings.tmdb != null -> "TMDB ${item.externalRatings.tmdb}"
+                    item.externalRatings.douban != null -> "豆瓣 ${item.externalRatings.douban}"
+                    else -> ""
+                }
+                TrendingCardItem(item, badge)
+            }
+        }
+
+        sectionKey == "hot_local" -> aggregatedHomeDao.observeHotList(limit).map { list ->
+            list.map { TrendingCardItem(it.toMediaItem().also(::cacheMedia), it.latestRemarks) }
+        }
+
+        sectionKey == "anime" -> aggregatedHomeDao.observeByContentKind(ContentKind.ANIME.name, limit).map { list ->
+            list.map { TrendingCardItem(it.toMediaItem().also(::cacheMedia), it.latestRemarks) }
+        }
+
+        sectionKey.startsWith("category:") -> {
+            val cat = sectionKey.removePrefix("category:")
+            aggregatedHomeDao.observeByCategory(cat, limit).map { list ->
+                list.map { TrendingCardItem(it.toMediaItem().also(::cacheMedia), it.latestRemarks) }
+            }
+        }
+
+        else -> flowOf(emptyList())
+    }
+
+    suspend fun getWatchHistory(mediaId: String): WatchHistory? =
+        historyDao.getByMediaId(mediaId)?.let {
+            WatchHistory(
+                mediaId = it.mediaId, title = it.title, posterUrl = it.posterUrl,
+                backdropUrl = it.backdropUrl, siteKey = it.siteKey, siteName = it.siteName,
+                vodId = it.vodId, episodeIndex = it.episodeIndex, episodeName = it.episodeName,
+                positionMs = it.positionMs, durationMs = it.durationMs, updatedAt = it.updatedAt
+            )
+        }
+
+    fun observeContinueWatching(limit: Int = 20): Flow<List<WatchHistory>> =
+        historyDao.observeContinueWatching(limit).map { list ->
+            list.map {
+                WatchHistory(
+                    mediaId = it.mediaId, title = it.title, posterUrl = it.posterUrl,
+                    backdropUrl = it.backdropUrl, siteKey = it.siteKey, siteName = it.siteName,
+                    vodId = it.vodId, episodeIndex = it.episodeIndex, episodeName = it.episodeName,
+                    positionMs = it.positionMs, durationMs = it.durationMs, updatedAt = it.updatedAt
+                )
+            }
+        }
+
+    fun observeDiary(): Flow<List<DiaryEntry>> =
+        diaryDao.observeDiary().map { list ->
+            list.distinctBy { it.mediaId }.map {
+                DiaryEntry(
+                    id = it.id, mediaId = it.mediaId, title = it.title, year = it.year,
+                    posterUrl = it.posterUrl, watchedDate = it.watchedDate, rating = it.rating,
+                    note = it.note, createdAt = it.createdAt
+                )
+            }
+        }
+
+    fun observeYearStats(year: Int = LocalDate.now().year): Flow<YearStats> {
+        val prefix = "$year-%"
+        return combine(
+            diaryDao.observeYearCount(prefix),
+            diaryDao.observeYearMinutes(prefix),
+            diaryDao.observeYearReviewCount(prefix)
+        ) { count, mins, reviews ->
+            YearStats(watchedCount = count, totalHours = mins / 60, reviewCount = reviews)
+        }
+    }
+
+    fun observeIsInWatchlist(mediaId: String): Flow<Boolean> = watchlistDao.observeExists(mediaId)
+
+    fun observeLatestDiary(mediaId: String): Flow<DiaryEntry?> =
+        diaryDao.observeLatestForMedia(mediaId).map {
+            it?.let { e ->
+                DiaryEntry(e.id, e.mediaId, e.title, e.year, e.posterUrl, e.watchedDate, e.rating, e.note, e.createdAt)
+            }
+        }
+
+    fun observeSourceConfigs(): Flow<List<SourceConfig>> =
+        sourceConfigDao.observeAll().map { entities ->
+            entities.mapNotNull { entity ->
+                runCatching {
+                    val parsed = TvBoxConfigParser.parse(entity.rawJson, entity.url, entity.name)
+                    (parsed as? ParsedConfig.SingleRepo)?.config?.copy(
+                        id = entity.id,
+                        isActive = entity.isActive,
+                        updatedAt = entity.updatedAt
+                    )
+                }.getOrNull()
+            }
+        }
+
+    private fun stampSitesForConfig(cfg: SourceConfig): SourceConfig {
+        val resolvedDefaultJar = if (cfg.spiderJar.isNotBlank()) {
+            val md5Suffix = if (cfg.spiderJar.contains(";md5;", ignoreCase = true)) {
+                ";md5;" + cfg.spiderJar.substringAfter(";md5;")
+            } else ""
+            val resolvedUrl = com.reel.core.source.spider.SpiderBridge.validateJarUrl(cfg.spiderJar, cfg.url)
+            if (resolvedUrl != null) "$resolvedUrl$md5Suffix" else cfg.spiderJar
+        } else ""
+        val stampedSites = cfg.sites.map { site ->
+            val siteJar = if (site.jar.isNotBlank()) {
+                val md5Suffix = if (site.jar.contains(";md5;", ignoreCase = true)) {
+                    ";md5;" + site.jar.substringAfter(";md5;")
+                } else ""
+                val resolvedUrl = com.reel.core.source.spider.SpiderBridge.validateJarUrl(site.jar, cfg.url)
+                if (resolvedUrl != null) "$resolvedUrl$md5Suffix" else site.jar
+            } else {
+                resolvedDefaultJar
+            }
+            site.copy(jar = siteJar, configId = cfg.id)
+        }
+        return cfg.copy(sites = stampedSites)
+    }
+
+    suspend fun getEnabledConfigs(): List<SourceConfig> {
+        val entities = sourceConfigDao.getAllActive()
+        return entities.mapNotNull { entity ->
+            val parsed = runCatching { TvBoxConfigParser.parse(entity.rawJson, entity.url, entity.name) }.getOrNull()
+            (parsed as? ParsedConfig.SingleRepo)?.config
+                ?.copy(id = entity.id, isActive = true, updatedAt = entity.updatedAt)
+                ?.let(::stampSitesForConfig)
+        }
+    }
+
+    suspend fun getActiveConfig(): SourceConfig? {
+        val enabled = getEnabledConfigs()
+        if (enabled.isEmpty()) return null
+        val firstJarCfg = enabled.firstOrNull { it.spiderJar.isNotBlank() } ?: enabled.first()
+        sourceAggregator.configureDefaultJar(firstJarCfg.spiderJar, firstJarCfg.url, firstJarCfg.id)
+        if (enabled.size == 1) return enabled.first()
+
+        // Multi-source merge: CMS (Type 0/1) first, then Type 3 Jar; deduplicate sites by key
+        val mergedSites = enabled
+            .flatMap { it.sites }
+            .sortedBy { if (it.type == 0 || it.type == 1) 0 else 1 }
+            .distinctBy { it.key }
+        val mergedParses = enabled.flatMap { it.parses }.distinctBy { it.url }
+        val mergedLives = enabled.flatMap { it.lives }.distinctBy { it.url }
+        return SourceConfig(
+            id = enabled.map { it.id }.sorted().joinToString(","),
+            name = enabled.joinToString(" + ") { it.name },
+            url = firstJarCfg.url,
+            spiderJar = firstJarCfg.spiderJar,
+            sites = mergedSites,
+            parses = mergedParses,
+            lives = mergedLives,
+            isActive = true,
+            updatedAt = enabled.maxOf { it.updatedAt }
+        )
+    }
+
+    suspend fun importConfigFromUrl(url: String, customName: String? = null): ParsedConfig = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url(url.trim()).header("User-Agent", "Mozilla/5.0 Reel/0.1").build()
+        val raw = okHttpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+            resp.body?.string().orEmpty()
+        }
+        importConfigFromJson(raw, url.trim(), customName)
+    }
+
+    suspend fun importConfigFromJson(rawJson: String, sourceUrl: String, customName: String? = null): ParsedConfig {
+        val name = customName?.takeIf(String::isNotBlank)
+            ?: sourceUrl.substringAfterLast('/').substringBefore('?').ifBlank { "我的配置" }
+        val parsed = TvBoxConfigParser.parse(rawJson, sourceUrl, name)
+        if (parsed is ParsedConfig.SingleRepo) {
+            val cfg = parsed.config
+            if (cfg.sites.isEmpty() && cfg.lives.isEmpty()) {
+                throw IllegalArgumentException("解析出 0 个站点：该地址不是有效的影视仓 JSON 配置或标准 CMS 采集接口，未设为使用中")
+            }
+            sourceConfigDao.upsert(
+                SourceConfigEntity(
+                    id = cfg.id,
+                    name = cfg.name,
+                    url = cfg.url,
+                    rawJson = rawJson,
+                    siteCount = cfg.sites.size,
+                    liveCount = cfg.lives.size,
+                    isActive = true,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+            // Multi-source mode: keep previously enabled configs active while enabling the newly imported one
+            clearHomeAggregationCacheForConfigSwitch()
+            cfg.supportedSites().firstOrNull()?.let { prefs.setActiveSiteKey(it.key) }
+        }
+        return parsed
+    }
+
+    suspend fun toggleConfigEnabled(configId: String, enabled: Boolean) {
+        val all = sourceConfigDao.observeAll().first()
+        val target = all.firstOrNull { it.id == configId } ?: return
+        if (enabled) {
+            val parsed = runCatching { TvBoxConfigParser.parse(target.rawJson, target.url, target.name) }.getOrNull()
+            val cfg = (parsed as? ParsedConfig.SingleRepo)?.config
+            if (cfg == null || (cfg.sites.isEmpty() && cfg.lives.isEmpty())) {
+                throw IllegalStateException("该配置包含 0 个站点（无效配置），不能启用")
+            }
+        }
+        if (target.isActive != enabled) {
+            sourceConfigDao.setEnabled(configId, enabled)
+            clearHomeAggregationCacheForConfigSwitch()
+        }
+    }
+
+    suspend fun setActiveConfig(configId: String) {
+        val all = sourceConfigDao.observeAll().first()
+        val previousActiveId = all.firstOrNull { it.isActive }?.id
+        val target = all.firstOrNull { it.id == configId }
+        if (target != null) {
+            val parsed = runCatching { TvBoxConfigParser.parse(target.rawJson, target.url, target.name) }.getOrNull()
+            val cfg = (parsed as? ParsedConfig.SingleRepo)?.config
+            if (cfg == null || (cfg.sites.isEmpty() && cfg.lives.isEmpty())) {
+                throw IllegalStateException("该配置包含 0 个站点（无效配置），不能设为使用中")
+            }
+        }
+        sourceConfigDao.setActive(configId)
+        if (previousActiveId != configId) {
+            clearHomeAggregationCacheForConfigSwitch()
+        }
+    }
+
+    private suspend fun clearHomeAggregationCacheForConfigSwitch() {
+        trendingRefreshJob?.cancel()
+        aggregatedHomeDao.clearFilms()
+        aggregatedHomeDao.clearSourceEntries()
+        aggregatedHomeDao.clearRoutes()
+        trendingDao.clearAllMatchRecords()
+        trendingDao.clearAllSnapshots()
+        trendingDao.clearAllMatchRecords()
+        trendingDao.clearAllSnapshots()
+        healthCheckScheduler.clearSiteLivenessCache()
+        homeAggregator.resetRotation()
+        mediaMemoryCache.clear()
+    }
+
+    suspend fun deleteConfig(configId: String): SourceConfig? {
+        val all = sourceConfigDao.observeAll().first()
+        val target = all.firstOrNull { it.id == configId } ?: return null
+        sourceConfigDao.delete(configId)
+        sourceAggregator.jarSpiderLoader()?.clearConfigCache(configId)
+
+        // Always clear aggregation/route/memory caches on config deletion so no ghost routes or short dramas linger
+        clearHomeAggregationCacheForConfigSwitch()
+
+        val remainingActive = sourceConfigDao.getAllActive()
+        if (remainingActive.isNotEmpty()) {
+            return getActiveConfig()
+        }
+
+        val fallback = all
+            .filter { it.id != configId }
+            .firstNotNullOfOrNull { entity ->
+                val parsed = runCatching {
+                    TvBoxConfigParser.parse(entity.rawJson, entity.url, entity.name)
+                }.getOrNull()
+                val cfg = (parsed as? ParsedConfig.SingleRepo)?.config
+                if (cfg != null && (cfg.sites.isNotEmpty() || cfg.lives.isNotEmpty())) {
+                    cfg.copy(id = entity.id, isActive = true, updatedAt = entity.updatedAt)
+                } else null
+            }
+
+        if (fallback != null) {
+            sourceConfigDao.setActive(fallback.id)
+            val firstSite = fallback.supportedSites().firstOrNull()
+            if (firstSite != null) {
+                prefs.setActiveSiteKey(firstSite.key)
+            } else {
+                prefs.clearActiveSiteKey()
+            }
+        } else {
+            prefs.clearActiveSiteKey()
+        }
+        return fallback
+    }
+
+    fun observeActiveSiteKey(): Flow<String?> = prefs.activeSiteKey
+
+    suspend fun selectActiveSite(siteKey: String) {
+        prefs.setActiveSiteKey(siteKey)
+    }
+
+    fun observeTmdbConfig(): Flow<String> = combine(
+        prefs.tmdbBaseUrl,
+        prefs.tmdbImageBaseUrl,
+        prefs.tmdbApiKey,
+        prefs.doubanHotEnabled
+    ) { base, img, key, douban -> "$base|$img|$key|$douban" }
+
+    suspend fun testTmdbConnection(baseUrl: String, apiKey: String): Result<String> =
+        tmdbClient.testConnection(baseUrl, apiKey)
+
+    suspend fun loadHomeFeed(defaultTmdbApiKey: String): HomeFeed {
+        val cfg = getActiveConfig()
+        val activeSiteKey = prefs.activeSiteKey.first()
+        val allSupported = cfg?.sites.orEmpty().filter { sourceAggregator.adapterFor(it) != null }
+        val nonCloud = allSupported.filterNot { isCloudOrMetaSite(it) }
+        val chosen = allSupported.firstOrNull { it.key == activeSiteKey }
+        val candidates = buildList {
+            if (chosen != null) add(chosen)
+            addAll(nonCloud.filter { it.key != chosen?.key })
+            addAll(allSupported.filter { s -> none { it.key == s.key } })
+        }
+
+        val feed = homeFeedGenerator.loadHome(
+            date = LocalDate.now(),
+            candidateSites = candidates,
+            tmdbBaseUrl = prefs.getTmdbBaseUrl(),
+            tmdbImageBaseUrl = prefs.getTmdbImageBaseUrl(),
+            tmdbApiKey = prefs.getTmdbApiKey().ifBlank { defaultTmdbApiKey }
+        )
+        feed.todayFilm?.let { cacheMedia(it) }
+        feed.newArrivals.forEach { cacheMedia(it) }
+        feed.categoryShelves.forEach { shelf -> shelf.items.forEach { cacheMedia(it) } }
+        return feed
+    }
+
+    private fun isCloudOrMetaSite(site: SiteConfig): Boolean =
+        com.reel.core.source.adapter.CloudDriveClassifier.isCloudOrMetaSite(site)
+
+    private fun isCleanVideoSearchSite(site: SiteConfig): Boolean {
+        if (isCloudOrMetaSite(site)) return false
+        if (com.reel.core.data.home.CategoryMapper.isHongGuoSite(site.key, site.name, site.api)) return false
+        if (com.reel.core.data.home.CategoryMapper.isBilibiliText("${site.key} ${site.name} ${site.api}")) return false
+        return !com.reel.core.data.home.ContentClassifier.deriveSiteVertical(site).shouldPreSkipInHomeAggregation
+    }
+
+    suspend fun loadSiteHome(site: SiteConfig) = run {
+        getActiveConfig()
+        sourceAggregator.adapterFor(site)?.fetchHome(site)
+            ?.also { res -> res.items.forEach { cacheMedia(it) } }
+    }
+
+    suspend fun loadCategory(site: SiteConfig, typeId: String, page: Int = 1): List<MediaItem> {
+        getActiveConfig()
+        return sourceAggregator.adapterFor(site)?.fetchCategory(site, typeId, page).orEmpty()
+            .also { list -> list.forEach { cacheMedia(it) } }
+    }
+
+    private fun normalizeForSearch(s: String): String =
+        s.lowercase().replace(Regex("[\\s·・:：\\-—_《》【】\\[\\]()（）!！?？,，.。]"), "")
+
+    private fun computeSearchRelevance(
+        title: String,
+        queryRaw: String,
+        actors: List<String> = emptyList(),
+        director: String = ""
+    ): Int {
+        val qNorm = normalizeForSearch(queryRaw)
+        val tNorm = normalizeForSearch(title)
+        if (qNorm.isEmpty() || tNorm.isEmpty()) return 0
+
+        // Drop "[电影解说]" / "解说" recap clips unless the user explicitly searched for "解说"
+        if (!queryRaw.contains("解说") && (title.contains("电影解说") || title.contains("[解说]") || title.contains("【解说】"))) {
+            return 0
+        }
+
+        if (tNorm == qNorm) return 1000
+        if (tNorm.startsWith(qNorm)) return 800
+        if (tNorm.contains(qNorm)) return 650
+        if (qNorm.length >= 3 && qNorm.startsWith(tNorm) && tNorm.length >= 2) return 500
+
+        // Multi-token space-separated query: all tokens must appear in title
+        val tokens = queryRaw.trim().split(Regex("\\s+")).map(::normalizeForSearch).filter { it.isNotEmpty() }
+        if (tokens.size >= 2 && tokens.all { tNorm.contains(it) }) return 550
+
+        // Actor / director match (when user searches a person's name)
+        if (director.isNotBlank() && normalizeForSearch(director).contains(qNorm)) return 400
+        if (actors.any { normalizeForSearch(it).contains(qNorm) }) return 400
+
+        // High character overlap fallback for longer titles (e.g. minor punctuation/numeral variation like 两京15日)
+        if (qNorm.length >= 4) {
+            val qChars = qNorm.toList()
+            val matched = qChars.count { it in tNorm }
+            val ratio = matched.toDouble() / qChars.size
+            if (ratio >= 0.75) return 300
+        }
+        return 0
+    }
+
+    suspend fun searchAcrossSources(keyword: String): List<AggregatedVod> {
+        val sites = getActiveConfig()?.sites.orEmpty().filter(::isCleanVideoSearchSite)
+        if (sites.isEmpty()) return emptyList()
+        return sourceAggregator.searchAll(sites, keyword).mapNotNull { vod ->
+            val nonCloud = vod.routes.filterNot(com.reel.core.source.adapter.CloudDriveClassifier::isCloudRoute)
+            if (nonCloud.isEmpty()) return@mapNotNull null
+            val score = computeSearchRelevance(vod.title, keyword)
+            if (score <= 0) return@mapNotNull null
+            score to vod.copy(routes = nonCloud)
+        }
+            .sortedWith(compareByDescending<Pair<Int, AggregatedVod>> { it.first }.thenByDescending { it.second.routes.size })
+            .map { it.second }
+    }
+
+    /**
+     * Ultra-fast progressive search:
+     * 1) Instant (<20ms) local Room cache hits appear immediately.
+     * 2) 14-way latency-ranked online search streams results as fast sites respond (<=4s cap).
+     */
+    fun searchStreaming(keyword: String, scope: String): Flow<List<MediaItem>> = flow {
+        val kw = keyword.trim()
+        if (kw.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+
+        // Step 1: Instant local Room hits so user sees results within ~20ms
+        val localFilms = runCatching { aggregatedHomeDao.getAllFilmsByHot(500) }.getOrDefault(emptyList())
+            .filter { e ->
+                e.title.contains(kw, ignoreCase = true) && when (scope) {
+                    "short_drama" -> e.isShortDrama || com.reel.core.data.home.CategoryMapper.isLikelyShortDrama(e.unifiedCategory, e.title, e.latestRemarks)
+                    "library" -> !(e.isShortDrama || com.reel.core.data.home.CategoryMapper.isLikelyShortDrama(e.unifiedCategory, e.title, e.latestRemarks))
+                    else -> true
+                }
+            }
+            .take(25)
+            .map { it.toMediaItem().also(::cacheMedia) }
+
+        if (localFilms.isNotEmpty()) {
+            emit(localFilms)
+        }
+
+        // Step 2: Progressive online search across latency-ranked sites
+        val cfg = getActiveConfig() ?: return@flow
+        val targetSites = when (scope) {
+            "short_drama" -> cfg.supportedSites().filter { site ->
+                if (!isCleanVideoSearchSite(site)) return@filter false
+                site.type == 0 || site.type == 1 ||
+                    com.reel.core.data.home.CategoryMapper.isShortDramaSite(site.key, site.name)
+            }
+            else -> cfg.sites.filter(::isCleanVideoSearchSite)
+        }
+        if (targetSites.isEmpty()) return@flow
+
+        val localByNorm: Map<String, MediaItem> = localFilms.associateBy { normalizeForSearch(it.title) }
+        sourceAggregator.searchAllStreaming(
+            sites = targetSites,
+            keyword = kw,
+            maxConcurrency = 14,
+            perSiteTimeoutMs = 3_500L,
+            overallTimeoutMs = 4_000L
+        ).collect { vods ->
+            val onlineItems = vods.mapNotNull { vod ->
+                val nonCloud = vod.routes.filterNot(com.reel.core.source.adapter.CloudDriveClassifier::isCloudRoute)
+                if (nonCloud.isEmpty()) return@mapNotNull null
+                val relevance = computeSearchRelevance(vod.title, kw)
+                if (relevance <= 0) return@mapNotNull null
+                val fromShortSite = nonCloud.any { r ->
+                    com.reel.core.data.home.CategoryMapper.isShortDramaSite(r.siteKey, r.siteName)
+                }
+                val likelyShort = fromShortSite ||
+                    com.reel.core.data.home.CategoryMapper.isLikelyShortDrama("", vod.title, vod.remarks)
+                when (scope) {
+                    "short_drama" -> {
+                        if (!likelyShort) return@mapNotNull null
+                    }
+                    "library" -> {
+                        if (likelyShort) return@mapNotNull null
+                    }
+                }
+                val idPrefix = when (scope) {
+                    "short_drama" -> "sd_agg"
+                    "library" -> "lib_agg"
+                    else -> "agg"
+                }
+                MediaItem(
+                    id = "$idPrefix:${vod.normalizedTitle}",
+                    title = vod.title,
+                    year = vod.year,
+                    kind = vod.kind,
+                    posterUrl = vod.posterUrl,
+                    routes = nonCloud,
+                    remarks = vod.remarks,
+                    isShortDrama = likelyShort
+                ).also(::cacheMedia)
+            }
+            // Merge online hits (preferred, with live routes) + remaining local hits, ranked by relevance then route count
+            val merged = LinkedHashMap<String, MediaItem>()
+            for (item in onlineItems) {
+                merged.putIfAbsent(normalizeForSearch(item.title), item)
+            }
+            for ((norm, localItem) in localByNorm) {
+                merged.putIfAbsent(norm, localItem)
+            }
+            val ranked = merged.values.sortedWith(
+                compareByDescending<MediaItem> { computeSearchRelevance(it.title, kw, it.cast, it.director) }
+                    .thenByDescending { it.routes.size }
+            )
+            emit(ranked)
+        }
+    }
+
+    fun observeHomeSections(): Flow<HomeSections> {
+        val categoriesFlow = combine(
+            aggregatedHomeDao.observeByCategory("国产剧", 15),
+            aggregatedHomeDao.observeByCategory("国产电影", 15),
+            aggregatedHomeDao.observeByCategory("综艺", 15),
+            aggregatedHomeDao.observeByCategory("海外影视", 15)
+        ) { drama, movie, variety, overseas ->
+            listOf(
+                "国产剧" to drama,
+                "国产电影" to movie,
+                "综艺" to variety,
+                "海外影视" to overseas
+            ).mapNotNull { (title, entities) ->
+                val filtered = entities.filterNot { e ->
+                    e.isShortDrama ||
+                        com.reel.core.data.home.CategoryMapper.isLikelyShortDrama(e.unifiedCategory, e.title, e.latestRemarks)
+                }
+                if (filtered.isEmpty()) null
+                else HomeCategoryShelf(title, title, filtered.map { it.toMediaItem().also(::cacheMedia) })
+            }
+        }
+        val extraShelvesFlow = combine(
+            aggregatedHomeDao.observeByContentKind(ContentKind.ANIME.name, 30),
+            aggregatedHomeDao.observeShortDramas(30)
+        ) { anime, shorts -> anime to shorts }
+        val trendingFlow = combine(
+            trendingDao.observeActiveSnapshot(),
+            trendingDao.observeActiveMatchedRecords(TrendingKind.TV.name, com.reel.core.data.trending.TrendingMergePolicy.SUBLIST_DISPLAY_LIMIT),
+            trendingDao.observeActiveMatchedRecords(TrendingKind.MOVIE.name, com.reel.core.data.trending.TrendingMergePolicy.SUBLIST_DISPLAY_LIMIT),
+            trendingDao.observeActiveMatchedRecords(TrendingKind.ANIME.name, com.reel.core.data.trending.TrendingMergePolicy.SUBLIST_DISPLAY_LIMIT),
+            trendingDao.observeActiveMatchedRecords(TrendingKind.KIDS.name, com.reel.core.data.trending.TrendingMergePolicy.SUBLIST_DISPLAY_LIMIT)
+        ) { snap, tvRecs, movieRecs, animeRecs, kidsRecs ->
+            listOf(snap, tvRecs, movieRecs, animeRecs, kidsRecs)
+        }
+        val baseHomeFlow = combine(
+            observeSourceConfigs(),
+            aggregatedHomeDao.observeHotList(100),
+            categoriesFlow,
+            extraShelvesFlow,
+            aggregatedHomeDao.observeContentKindCounts()
+        ) { cfgs, hot, shelves, (anime, shorts), kindRows ->
+            val enabledCfgs = cfgs.filter { it.isActive }.ifEmpty { cfgs.take(1) }
+            val activeSignature = enabledCfgs.map { it.id }.sorted().joinToString(",").takeIf { it.isNotBlank() }
+            val breakdown = kindRows.associate { ContentKind.fromNameOrUnknown(it.contentKind) to it.count }
+            val totalFilms = breakdown.values.sum()
+            val eligibleFilms = breakdown.entries.filter { it.key.hotListEligible }.sumOf { it.value }
+            val shortDramaFilms = breakdown[ContentKind.SHORT_DRAMA] ?: 0
+            HomeSections(
+                hotList = hot.map { it.toMediaItem().also(::cacheMedia) },
+                categoryChannels = shelves,
+                animeShelf = anime.map { it.toMediaItem().also(::cacheMedia) },
+                shortDramaShelf = shorts.map { it.toMediaItem().also(::cacheMedia) },
+                hasSource = cfgs.isNotEmpty(),
+                activeConfigId = activeSignature,
+                supportedSiteCount = enabledCfgs.flatMap { it.supportedSites() }.distinctBy { it.key }.size,
+                unsupportedSiteCount = enabledCfgs.flatMap { it.sites.filterNot { s -> s.isSupportedInM2() } }.distinctBy { it.key }.size,
+                filterStats = HomeFilterStats(
+                    totalFilms = totalFilms,
+                    eligibleFilms = eligibleFilms,
+                    shortDramaFilms = shortDramaFilms,
+                    filteredBreakdown = breakdown
+                )
+            )
+        }
+        return combine(baseHomeFlow, trendingFlow, trendingStatusFlow) { base, trendPack, statusText ->
+            val snap = trendPack[0] as? TrendingSnapshotEntity
+            @Suppress("UNCHECKED_CAST")
+            val tvRecs = trendPack[1] as List<TrendingMatchRecordEntity>
+            @Suppress("UNCHECKED_CAST")
+            val movieRecs = trendPack[2] as List<TrendingMatchRecordEntity>
+            @Suppress("UNCHECKED_CAST")
+            val animeRecs = trendPack[3] as List<TrendingMatchRecordEntity>
+            @Suppress("UNCHECKED_CAST")
+            val kidsRecs = trendPack[4] as List<TrendingMatchRecordEntity>
+            val now = System.currentTimeMillis()
+            val ageMs = snap?.let { (now - it.fetchedAt).coerceAtLeast(0L) }
+            val withinStaleCeiling = ageMs != null && ageMs <= com.reel.core.data.trending.TrendingMergePolicy.SNAPSHOT_STALE_MAX_MS
+
+            if (snap == null || !withinStaleCeiling) {
+                val reason = statusText.ifBlank {
+                    if (snap == null) "等待爱优腾热播榜同步…" else "爱优腾快照已超48小时，暂用本地榜"
+                }
+                return@combine base.copy(
+                    hotDramas = emptyList(),
+                    hotMovies = emptyList(),
+                    hotAnimes = emptyList(),
+                    hotKids = emptyList(),
+                    hotListMode = "LOCAL_FALLBACK",
+                    hotListFallbackReason = reason
+                )
+            }
+
+            suspend fun resolveCards(recs: List<TrendingMatchRecordEntity>): List<TrendingCardItem> =
+                recs.mapNotNull { rec ->
+                    val key = rec.matchedMergeKey ?: return@mapNotNull null
+                    val film = aggregatedHomeDao.getFilm(key) ?: return@mapNotNull null
+                    if (film.playableSourceCount <= 0) return@mapNotNull null
+                    val media = film.toMediaItem().also(::cacheMedia)
+                    TrendingCardItem(
+                        media = media,
+                        badgeText = rec.badgeText,
+                        trendScore = rec.trendScore,
+                        platformCount = rec.platformCount,
+                        bestRank = rec.bestRank
+                    )
+                }
+
+            val dramas = resolveCards(tvRecs).distinctBy { it.media.id }
+            val movies = resolveCards(movieRecs).distinctBy { it.media.id }
+            val animes = resolveCards(animeRecs).distinctBy { it.media.id }
+            val kids = resolveCards(kidsRecs).distinctBy { it.media.id }
+            if (dramas.isEmpty() && movies.isEmpty()) {
+                base.copy(
+                    hotDramas = emptyList(),
+                    hotMovies = emptyList(),
+                    hotAnimes = animes,
+                    hotKids = kids,
+                    hotListMode = "LOCAL_FALLBACK",
+                    hotListFallbackReason = statusText.ifBlank { "爱优腾暂无可播命中，暂用本地榜" }
+                )
+            } else {
+                val mode = if (ageMs < com.reel.core.data.trending.TrendingMergePolicy.SNAPSHOT_TTL_MS) {
+                    "TRENDING_FRESH"
+                } else {
+                    "TRENDING_STALE"
+                }
+                base.copy(
+                    hotDramas = dramas,
+                    hotMovies = movies,
+                    hotAnimes = animes,
+                    hotKids = kids,
+                    hotListMode = mode,
+                    hotListFallbackReason = if (mode == "TRENDING_STALE") "using_stale_trending_snapshot" else ""
+                )
+            }
+        }.flowOn(Dispatchers.IO)
+    }
+
+    data class HomeRefreshResult(
+        val globalTrending: List<MediaItem> = emptyList(),
+        val globalTrendingSource: String = "TMDB",
+        val pendingRecheckCount: Int = 0,
+        val report: com.reel.core.data.home.HealthCheckReport? = null
+    )
+
+    suspend fun refreshHomeInBackground(
+        defaultTmdbApiKey: String,
+        manualRefresh: Boolean = false,
+        onFirstBatchReady: (() -> Unit)? = null
+    ): HomeRefreshResult = coroutineScope {
+        val cfg = getActiveConfig() ?: return@coroutineScope HomeRefreshResult()
+        val usableSites = cfg.supportedSites()
+        if (usableSites.isEmpty()) {
+            onFirstBatchReady?.invoke()
+            return@coroutineScope HomeRefreshResult()
+        }
+
+        // Launch Global Trending (TMDB priority -> Douban overseas keyless fallback) concurrently
+        val apiKey = prefs.getTmdbApiKey().ifBlank { defaultTmdbApiKey }
+        val tmdbDeferred = async(Dispatchers.IO) {
+            val tmdbList = if (apiKey.isNotBlank()) {
+                runCatching {
+                    tmdbClient.trending(prefs.getTmdbBaseUrl(), prefs.getTmdbImageBaseUrl(), apiKey)
+                        .take(40)
+                        .onEach { cacheMedia(it) }
+                }.getOrDefault(emptyList())
+            } else emptyList()
+
+            if (tmdbList.isNotEmpty()) {
+                globalTrendingFlow.value = tmdbList
+                tmdbList to "TMDB"
+            } else {
+                val doubanList = runCatching {
+                    doubanClient.fetchHotOverseas().take(36).onEach { cacheMedia(it) }
+                }.getOrDefault(emptyList())
+                if (doubanList.isNotEmpty()) {
+                    globalTrendingFlow.value = doubanList
+                }
+                doubanList to "豆瓣热榜"
+            }
+        }
+
+        val cmsSites = usableSites.filter { it.type == 0 || it.type == 1 }
+        val type3Sites = usableSites.filter { it.type == 3 }
+
+        // 3-Way Parallel Pipeline (T = 0ms):
+        // 1) Global Trending (tmdbDeferred above)
+        // 2) 爱优腾 4-list Trending Fetch & Match (starts immediately, never blocked by CMS aggregation!)
+        // 3) Stage 1 Fast Pass (~1-2s): fastest sites fetch latest homepage only & stream first 3 sites straight to Room!
+        launchTrendingRefreshInBackground(usableSites, defaultTmdbApiKey, manualRefresh = manualRefresh)
+
+        val report = if (cmsSites.isNotEmpty()) {
+            // Stage 1: Ultra-fast latest-updates pass (1 request/site, 12-way concurrency, flush after fastest 3 sites)
+            homeAggregator.aggregateFromSites(
+                cmsSites,
+                perSiteTimeoutMs = 3_000L,
+                pagesPerSite = 1,
+                overallTimeoutMs = 3_500L,
+                maxItemsPerSite = 30,
+                maxCategoriesPerSite = 1,
+                maxConcurrency = 12,
+                firstBatchSiteCount = 3,
+                onFirstBatchFlushed = onFirstBatchReady
+            )
+            onFirstBatchReady?.invoke()
+
+            // Stage 2: Deep category enrichment + Type 3 spiders + playability check + HD poster upgrade run silently in background
+            trendingBgScope.launch {
+                runCatching {
+                    homeAggregator.aggregateFromSites(
+                        cmsSites,
+                        perSiteTimeoutMs = 4_500L,
+                        pagesPerSite = 2,
+                        overallTimeoutMs = 6_000L,
+                        maxItemsPerSite = 50,
+                        maxCategoriesPerSite = 4,
+                        maxConcurrency = 12
+                    )
+                }
+                if (type3Sites.isNotEmpty()) {
+                    runCatching {
+                        homeAggregator.aggregateFromSites(
+                            type3Sites,
+                            perSiteTimeoutMs = 5_000L,
+                            pagesPerSite = 1,
+                            overallTimeoutMs = 7_000L,
+                            maxConcurrency = 8
+                        )
+                    }
+                }
+                runCatching {
+                    healthCheckScheduler.runIncrementalCheck(
+                        candidateLimit = 250,
+                        maxConcurrency = 12,
+                        options = com.reel.core.data.home.HealthCheckOptions(
+                            globalConcurrency = 12,
+                            perSiteConcurrency = 3,
+                            enableSitePreProbe = true,
+                            skipNonDirectRoutes = true,
+                            useTightTimeouts = true,
+                            singleRequestTimeoutMs = 4_000L,
+                            stopOnFirstPass = true,
+                            prioritizeTop30 = true,
+                            overallDeadlineMs = 8_000L,
+                            firstBatchThreshold = 6,
+                            cmsSiteFastPass = true
+                        ),
+                        sites = cmsSites,
+                        onFirstBatchReady = null
+                    )
+                }
+                launchHomeShelfPosterUpgradeInBackground(defaultTmdbApiKey)
+                runCatching { checkFollowedShowUpdates() }
+            }
+            null
+        } else {
+            // Type 3 only path: stream first 3 fast sites straight to Room
+            homeAggregator.aggregateFromSites(
+                usableSites,
+                perSiteTimeoutMs = 4_500L,
+                pagesPerSite = 1,
+                overallTimeoutMs = 6_000L,
+                maxConcurrency = 10,
+                firstBatchSiteCount = 3,
+                onFirstBatchFlushed = onFirstBatchReady
+            )
+            onFirstBatchReady?.invoke()
+            trendingBgScope.launch {
+                runCatching {
+                    healthCheckScheduler.runIncrementalCheck(
+                        candidateLimit = 250,
+                        maxConcurrency = 12,
+                        options = com.reel.core.data.home.HealthCheckOptions(
+                            globalConcurrency = 12,
+                            perSiteConcurrency = 3,
+                            enableSitePreProbe = true,
+                            skipNonDirectRoutes = true,
+                            useTightTimeouts = true,
+                            singleRequestTimeoutMs = 5_000L,
+                            stopOnFirstPass = true,
+                            prioritizeTop30 = true,
+                            overallDeadlineMs = 12_000L,
+                            firstBatchThreshold = 6,
+                            cmsSiteFastPass = true
+                        ),
+                        sites = usableSites,
+                        onFirstBatchReady = null
+                    )
+                }
+                launchHomeShelfPosterUpgradeInBackground(defaultTmdbApiKey)
+                runCatching { checkFollowedShowUpdates() }
+            }
+            null
+        }
+
+        val (globalList, globalSrc) = tmdbDeferred.await()
+        HomeRefreshResult(
+            globalTrending = globalList,
+            globalTrendingSource = globalSrc,
+            pendingRecheckCount = 0,
+            report = null
+        )
+    }
+
+    private fun launchHomeShelfPosterUpgradeInBackground(defaultTmdbApiKey: String) {
+        if (posterUpgradeJob?.isActive == true) return
+        posterUpgradeJob = trendingBgScope.launch {
+            runCatching {
+                val categories = listOf("国产电影", "国产剧", "综艺", "海外影视")
+                val candidates = LinkedHashMap<String, AggregatedFilmEntity>()
+                for (cat in categories) {
+                    val list = aggregatedHomeDao.observeByCategory(cat, 15).first()
+                    for (item in list) {
+                        if (!HomeAggregator.isHighResPoster(item.posterUrl)) {
+                            candidates.putIfAbsent(item.mergeKey, item)
+                        }
+                    }
+                }
+                if (candidates.isEmpty()) return@runCatching
+                val tmdbKey = prefs.getTmdbApiKey().ifBlank { defaultTmdbApiKey }
+                val sem = Semaphore(4)
+                coroutineScope {
+                    candidates.values.forEach { film ->
+                        launch {
+                            sem.withPermit {
+                                val doubanPoster = runCatching {
+                                    doubanClient.findHdPoster(film.title, film.year)
+                                }.getOrNull()
+                                if (!doubanPoster.isNullOrBlank()) {
+                                    homeAggregator.onPosterUpgraded(
+                                        mergeKey = film.mergeKey,
+                                        posterUrl = doubanPoster,
+                                        posterReferer = com.reel.core.metadata.DoubanClient.REFERER
+                                    )
+                                    return@withPermit
+                                }
+                                if (tmdbKey.isNotBlank()) {
+                                    val tmdbHit = runCatching {
+                                        metadataEnricher.enrich(film.toMediaItem(), tmdbKey)
+                                    }.getOrNull()
+                                    val tmdbPoster = tmdbHit?.posterUrl
+                                    if (!tmdbPoster.isNullOrBlank() && HomeAggregator.isHighResPoster(tmdbPoster)) {
+                                        homeAggregator.onPosterUpgraded(
+                                            mergeKey = film.mergeKey,
+                                            posterUrl = tmdbPoster,
+                                            posterReferer = null
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun launchTrendingRefreshInBackground(
+        usableSites: List<SiteConfig>,
+        defaultTmdbApiKey: String,
+        manualRefresh: Boolean = false
+    ) {
+        if (manualRefresh) {
+            trendingRefreshJob?.cancel()
+        } else if (trendingRefreshJob?.isActive == true) {
+            return
+        }
+        trendingRefreshJob = trendingBgScope.launch {
+            runCatching {
+                trendingMatcher.refreshAndMatchInBackground(
+                    sites = usableSites,
+                    defaultTmdbApiKey = defaultTmdbApiKey,
+                    forceRetryIncomplete = manualRefresh,
+                    onStatus = { trendingStatusFlow.value = it }
+                )
+            }.onFailure { err ->
+                trendingStatusFlow.value = "爱优腾同步异常(${err.javaClass.simpleName})，暂用本地榜"
+            }
+        }
+    }
+
+    private fun AggregatedFilmEntity.toMediaItem(): MediaItem = MediaItem(
+        id = mergeKey,
+        tmdbId = tmdbId,
+        title = title,
+        year = year,
+        kind = runCatching { MediaKind.valueOf(kind) }.getOrDefault(MediaKind.MOVIE),
+        region = region,
+        posterUrl = posterUrl,
+        posterReferer = posterReferer,
+        backdropUrl = backdropUrl,
+        synopsis = synopsis,
+        externalRatings = ExternalRatings(tmdb = tmdbRating),
+        remarks = latestRemarks,
+        rawCategory = unifiedCategory,
+        isCloudOnly = isCloudOnly,
+        isShortDrama = isShortDrama
+    )
+
+    suspend fun sortRoutesByPolicy(mediaKey: String, routes: List<PlayRoute>): List<PlayRoute> {
+        if (routes.size <= 1) return routes
+        val records = playabilityDao.getForFilm(mediaKey).associateBy { it.siteKey }
+        return routes.sortedWith(
+            compareBy<PlayRoute> { routeTypeRank(it.routeType) }
+                .thenByDescending { routeFeedbackScore(records[it.siteKey]) }
+                .thenBy { records[it.siteKey]?.latencyMs ?: it.latencyMs ?: Int.MAX_VALUE }
+        )
+    }
+
+    private fun routeTypeRank(type: RouteType): Int = when (type) {
+        RouteType.DIRECT -> 0
+        RouteType.PARSE -> 1
+        RouteType.CLOUD_DRIVE -> 2
+    }
+
+    private fun routeFeedbackScore(rec: PlayabilityRecordEntity?): Int {
+        if (rec == null) return 0
+        val feedback = rec.playSuccessCount * 10 - rec.playFailCount * 25
+        val statusBoost = when (rec.checkStatus) {
+            PlayabilityStatus.PASSED.name -> 5
+            PlayabilityStatus.FAILED.name -> -15
+            else -> 0
+        }
+        return feedback + statusBoost
+    }
+
+    suspend fun resolveRoutesForMedia(item: MediaItem): List<PlayRoute> {
+        val allSites = getActiveConfig()?.sites.orEmpty()
+        if (allSites.isEmpty()) return emptyList()
+        val activeSiteKeys = allSites.map { it.key }.toSet()
+        val cleanSites = allSites.filter(::isCleanVideoSearchSite)
+        fun isCloudRoute(r: PlayRoute): Boolean =
+            com.reel.core.source.adapter.CloudDriveClassifier.isCloudRoute(r)
+        fun isPlayableDirect(r: PlayRoute): Boolean =
+            r.siteKey in activeSiteKeys && r.episodes.isNotEmpty() && !isCloudRoute(r) && r.routeType == RouteType.DIRECT
+
+        suspend fun persistIfFilmExists(routes: List<PlayRoute>) {
+            if (routes.isEmpty()) return
+            if (aggregatedHomeDao.getFilm(item.id) == null) return
+            val now = System.currentTimeMillis()
+            val entities = routes.mapIndexed { idx, r ->
+                RouteEntryEntity(
+                    mergeKey = item.id,
+                    siteKey = r.siteKey,
+                    siteName = r.siteName,
+                    vodId = r.vodId,
+                    routeIndex = idx,
+                    flag = r.flag,
+                    routeType = r.routeType.name,
+                    cloudProvider = r.cloudProvider,
+                    cloudDisplayName = r.cloudDisplayName,
+                    sampleUrl = r.episodes.firstOrNull()?.playUrl.orEmpty(),
+                    episodesJson = kotlinx.serialization.json.Json.encodeToString(
+                        kotlinx.serialization.builtins.ListSerializer(Episode.serializer()),
+                        r.episodes
+                    ),
+                    shareAlive = r.shareAlive,
+                    updatedAt = now
+                )
+            }
+            runCatching { aggregatedHomeDao.upsertRoutes(entities) }
+        }
+
+        // 1) Fast path (0ms): reuse cached Room DIRECT non-cloud routes immediately
+        val storedRoutes = aggregatedHomeDao.getRoutesForFilm(item.id)
+        val mappedStored = storedRoutes.map { r ->
+            PlayRoute(
+                siteKey = r.siteKey,
+                siteName = r.siteName,
+                vodId = r.vodId,
+                flag = r.flag,
+                episodes = runCatching { json.decodeFromString<List<Episode>>(r.episodesJson) }.getOrDefault(emptyList()),
+                routeType = runCatching { RouteType.valueOf(r.routeType) }.getOrDefault(RouteType.DIRECT),
+                cloudProvider = r.cloudProvider,
+                cloudDisplayName = r.cloudDisplayName,
+                shareAlive = r.shareAlive
+            )
+        }
+        val readyStored = mappedStored.filter(::isPlayableDirect)
+        if (readyStored.isNotEmpty()) {
+            return sortRoutesByPolicy(item.id, readyStored)
+        }
+
+        val readyFromItem = item.routes.filter(::isPlayableDirect)
+        if (readyFromItem.isNotEmpty()) {
+            return sortRoutesByPolicy(item.id, readyFromItem)
+        }
+
+        // 2) Hydrate any known non-cloud stub routes (e.g., from Type 3 home/category items)
+        val stubCandidates = (mappedStored + item.routes)
+            .filterNot(::isCloudRoute)
+            .distinctBy { "${it.siteKey}|${it.vodId}|${it.flag}" }
+        if (stubCandidates.isNotEmpty()) {
+            val hydrated = sourceAggregator.hydrateRoutes(cleanSites.ifEmpty { allSites }, stubCandidates)
+                .filter(::isPlayableDirect)
+            if (hydrated.isNotEmpty()) {
+                persistIfFilmExists(hydrated)
+                return sortRoutesByPolicy(item.id, hydrated)
+            }
+        }
+
+        if (cleanSites.isEmpty()) return emptyList()
+        val cleaned = TitleCleaner.clean(item.title)
+        val targetNorm = sourceAggregator.normalizeKey(cleaned.title)
+
+        suspend fun searchAndHydrate(targetSites: List<SiteConfig>, query: String, perSiteMs: Long): List<PlayRoute> {
+            if (targetSites.isEmpty() || query.isBlank()) return emptyList()
+            val hits = sourceAggregator.searchAll(targetSites, query, perSiteTimeoutMs = perSiteMs)
+            if (hits.isEmpty()) return emptyList()
+            val exactRoutes = hits
+                .filter { it.normalizedTitle == targetNorm }
+                .flatMap { it.routes }
+            val matchedRoutes = exactRoutes.ifEmpty {
+                hits.filter { it.normalizedTitle.contains(targetNorm) || targetNorm.contains(it.normalizedTitle) }
+                    .flatMap { it.routes }
+            }.filterNot(::isCloudRoute)
+                .distinctBy { "${it.siteKey}|${it.vodId}|${it.flag}" }
+            if (matchedRoutes.isEmpty()) return emptyList()
+
+            val alreadyReady = matchedRoutes.filter(::isPlayableDirect)
+            val needHydrate = matchedRoutes.filter { it.episodes.isEmpty() }
+            val hydrated = if (needHydrate.isNotEmpty()) {
+                sourceAggregator.hydrateRoutes(targetSites, needHydrate).filter(::isPlayableDirect)
+            } else emptyList()
+            return (alreadyReady + hydrated).distinctBy { "${it.siteKey}|${it.flag}|${it.vodId}" }
+        }
+
+        // 3a) Fast CMS search first (~0.5-2s, returns .m3u8 directly without waiting for slow Type 3 spiders)
+        val cmsSites = cleanSites.filter { it.type == 0 || it.type == 1 }
+        val cmsHits = searchAndHydrate(cmsSites, cleaned.title, perSiteMs = 5_000L).ifEmpty {
+            if (cleaned.title != item.title) searchAndHydrate(cmsSites, item.title, perSiteMs = 5_000L) else emptyList()
+        }
+        if (cmsHits.isNotEmpty()) {
+            persistIfFilmExists(cmsHits)
+            return sortRoutesByPolicy(item.id, cmsHits)
+        }
+
+        // 3b) Fallback: clean video-only Type 3 spiders (no cloud/pan/hongguo/bili/music/sport)
+        val type3Sites = cleanSites.filter { it.type == 3 }
+        val t3Hits = searchAndHydrate(type3Sites, cleaned.title, perSiteMs = 5_000L)
+        if (t3Hits.isNotEmpty()) {
+            persistIfFilmExists(t3Hits)
+            return sortRoutesByPolicy(item.id, t3Hits)
+        }
+        return emptyList()
+    }
+
+    /**
+     * On-demand multi-source expansion in DetailScreen: searches all enabled clean video sites
+     * and merges newly discovered DIRECT non-cloud routes with existing cached routes.
+     */
+    suspend fun searchMoreRoutesForMedia(item: MediaItem, existingRoutes: List<PlayRoute>): List<PlayRoute> {
+        val sites = getActiveConfig()?.sites.orEmpty().filter(::isCleanVideoSearchSite)
+        if (sites.isEmpty()) return existingRoutes
+        val cleaned = TitleCleaner.clean(item.title)
+        val hits = sourceAggregator.searchAll(sites, cleaned.title, perSiteTimeoutMs = 6_000L)
+        if (hits.isEmpty()) return existingRoutes
+        val targetNorm = sourceAggregator.normalizeKey(cleaned.title)
+        val matchedRoutes = hits
+            .filter { it.normalizedTitle == targetNorm }
+            .flatMap { it.routes }
+            .filterNot(com.reel.core.source.adapter.CloudDriveClassifier::isCloudRoute)
+        if (matchedRoutes.isEmpty()) return existingRoutes
+        val hydrated = sourceAggregator.hydrateRoutes(sites, matchedRoutes).filter { r ->
+            r.routeType == RouteType.DIRECT &&
+                !com.reel.core.source.adapter.CloudDriveClassifier.isCloudRoute(r) &&
+                r.episodes.isNotEmpty()
+        }
+        val combined = (existingRoutes + hydrated).distinctBy { "${it.siteKey}|${it.flag}|${it.vodId}" }
+        return sortRoutesByPolicy(item.id, combined)
+    }
+
+    suspend fun resolvePlayUrl(siteKey: String, flag: String, rawUrl: String): com.reel.core.source.adapter.ResolvedPlayUrl {
+        val cfg = getActiveConfig()
+        val site = cfg?.sites?.firstOrNull { it.key == siteKey }
+        return sourceAggregator.resolvePlayUrl(site, flag, rawUrl, cfg?.parses.orEmpty())
+    }
+
+    suspend fun enrichMetadata(item: MediaItem, defaultApiKey: String): MediaItem =
+        metadataEnricher.enrich(item, defaultApiKey).also { enriched ->
+            cacheMedia(enriched)
+            if (enriched.tmdbId != null) {
+                homeAggregator.onTmdbEnriched(item.id, enriched)
+            }
+        }
+
+    suspend fun pingActiveSites(): Map<String, Int?> {
+        val sites = getActiveConfig()?.sites.orEmpty()
+        return sourceAggregator.pingSites(sites)
+    }
+
+    fun getCooldownSiteKeys(): Set<String> =
+        sourceAggregator.jarSpiderLoader()?.getCooldownSiteKeys().orEmpty()
+
+    fun getSiteLastError(siteKey: String): String? =
+        sourceAggregator.jarSpiderLoader()?.getSiteLastError(siteKey)
+
+    fun observeSpiderWarningAccepted(): Flow<Boolean> = prefs.spiderWarningAccepted
+
+    suspend fun acceptSpiderWarning() {
+        prefs.setSpiderWarningAccepted(true)
+    }
+
+    /**
+     * Full compatibility scan across ALL sites in the active config (no 12s/20s refresh cap).
+     * Supports coroutine cancellation and emits live progress updates after each site completes.
+     */
+    suspend fun scanActiveSitesCompatibility(
+        onProgress: (SiteScanProgress) -> Unit
+    ): SiteScanProgress = withContext(Dispatchers.IO) {
+        val cfg = getActiveConfig() ?: return@withContext SiteScanProgress()
+        val sites = cfg.sites
+        val jarLoader = sourceAggregator.jarSpiderLoader()
+        jarLoader?.resetCooldown()
+
+        val results = linkedMapOf<String, SiteScanResult>()
+        var succeeded = 0
+        var failed = 0
+        var skippedJs = 0
+
+        onProgress(
+            SiteScanProgress(
+                running = true,
+                total = sites.size,
+                completed = 0,
+                currentSiteName = sites.firstOrNull()?.name.orEmpty()
+            )
+        )
+
+        for ((idx, site) in sites.withIndex()) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            onProgress(
+                SiteScanProgress(
+                    running = true,
+                    total = sites.size,
+                    completed = idx,
+                    succeeded = succeeded,
+                    failed = failed,
+                    skippedJs = skippedJs,
+                    currentSiteName = site.name,
+                    results = results.toMap()
+                )
+            )
+
+            val res = when {
+                site.isJsSpider() -> SiteScanResult(
+                    siteKey = site.key, siteName = site.name, siteType = site.type, api = site.api,
+                    category = SiteScanCategory.JS_UNSUPPORTED, detail = "JS 源，暂不支持"
+                )
+                site.isJarSpider() && jarLoader != null -> jarLoader.scanSite(
+                    site = site,
+                    configId = cfg.id,
+                    jarSpec = cfg.spiderJar,
+                    configUrl = cfg.url
+                )
+                site.type == 0 || site.type == 1 -> {
+                    val start = System.currentTimeMillis()
+                    val ms = runCatching {
+                        val req = Request.Builder().url(site.api).head().build()
+                        okHttpClient.newCall(req).execute().use { resp ->
+                            if (resp.code in 200..499) (System.currentTimeMillis() - start).toInt() else null
+                        }
+                    }.getOrNull()
+                    if (ms != null) {
+                        SiteScanResult(
+                            siteKey = site.key, siteName = site.name, siteType = site.type, api = site.api,
+                            category = SiteScanCategory.OK, latencyMs = ms, detail = "CMS 响应正常"
+                        )
+                    } else {
+                        SiteScanResult(
+                            siteKey = site.key, siteName = site.name, siteType = site.type, api = site.api,
+                            category = SiteScanCategory.DEAD_UPSTREAM, detail = "CMS 请求超时或不可达"
+                        )
+                    }
+                }
+                else -> SiteScanResult(
+                    siteKey = site.key, siteName = site.name, siteType = site.type, api = site.api,
+                    category = SiteScanCategory.UNSUPPORTED_TYPE, detail = site.supportStatusLabel()
+                )
+            }
+
+            results[site.key] = res
+            when (res.category) {
+                SiteScanCategory.OK -> succeeded++
+                SiteScanCategory.JS_UNSUPPORTED -> skippedJs++
+                else -> failed++
+            }
+        }
+
+        val finalState = SiteScanProgress(
+            running = false,
+            cancelled = false,
+            total = sites.size,
+            completed = sites.size,
+            succeeded = succeeded,
+            failed = failed,
+            skippedJs = skippedJs,
+            currentSiteName = "",
+            results = results.toMap()
+        )
+        onProgress(finalState)
+        finalState
+    }
+
+    suspend fun runType3SpikeDiagnostic(): String {
+        val cfg = getActiveConfig() ?: return "请先导入并启用包含 Type 3 Jar 的配置源（例如王二小 newwex.json）。"
+        val loader = sourceAggregator.jarSpiderLoader() ?: return "JarSpiderLoader 未注册。"
+        val jarSites = cfg.sites.filter { loader.supports(it) }
+        if (jarSites.isEmpty()) {
+            return "当前启用配置「${cfg.name}」中没有 Type 3 Jar 站点（总站点=${cfg.sites.size}）。"
+        }
+        val preferredKeys = listOf("WexAiGuaZi", "WexAiWenCai", "WexAiDuBoKu", "WexHanXiaoQuan")
+        val target = preferredKeys.firstNotNullOfOrNull { k -> jarSites.firstOrNull { it.key.equals(k, ignoreCase = true) } }
+            ?: jarSites.firstOrNull { !isCloudOrMetaSite(it) && !it.api.contains("Pan", ignoreCase = true) && !it.api.contains("DouBan", ignoreCase = true) }
+            ?: jarSites.first()
+
+        return loader.runSpikeDiagnostic(
+            site = target,
+            configId = cfg.id,
+            jarSpec = cfg.spiderJar,
+            configUrl = cfg.url,
+            probe = playabilityProbe
+        )
+    }
+
+    suspend fun toggleWatchlist(item: MediaItem): Boolean {
+        val exists = watchlistDao.observeExists(item.id).first()
+        if (exists) {
+            watchlistDao.delete(item.id)
+            return false
+        } else {
+            val remarks = item.remarks.trim()
+            watchlistDao.upsert(
+                WatchlistEntity(
+                    mediaId = item.id,
+                    title = item.title,
+                    year = item.year,
+                    posterUrl = item.posterUrl,
+                    addedAt = System.currentTimeMillis(),
+                    kind = if (item.isShortDrama) "SHORT_DRAMA" else item.kind.name,
+                    lastKnownRemarks = remarks,
+                    latestRemarks = remarks,
+                    hasUpdate = false
+                )
+            )
+            return true
+        }
+    }
+
+    suspend fun recordDiary(item: MediaItem, rating: Float = 0f, note: String = "") {
+        val today = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
+        val existing = diaryDao.getByMediaId(item.id)
+        // Ensure 1 unique diary record per mediaId (no duplicate entries for the same film)
+        diaryDao.deleteByMediaId(item.id)
+        diaryDao.upsert(
+            DiaryEntryEntity(
+                id = existing?.id ?: 0L,
+                mediaId = item.id,
+                title = item.title,
+                year = item.year ?: existing?.year,
+                posterUrl = item.posterUrl ?: existing?.posterUrl,
+                watchedDate = today,
+                rating = 0f,
+                note = note.ifBlank { existing?.note.orEmpty() },
+                runtimeMinutes = item.runtimeMinutes ?: existing?.runtimeMinutes ?: 110,
+                createdAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun saveWatchProgress(history: WatchHistory) {
+        historyDao.upsert(
+            WatchHistoryEntity(
+                mediaId = history.mediaId,
+                title = history.title,
+                posterUrl = history.posterUrl,
+                backdropUrl = history.backdropUrl,
+                siteKey = history.siteKey,
+                siteName = history.siteName,
+                vodId = history.vodId,
+                episodeIndex = history.episodeIndex,
+                episodeName = history.episodeName,
+                positionMs = history.positionMs,
+                durationMs = history.durationMs,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun exportDiaryCsv(): String {
+        val entries = diaryDao.getAll().map {
+            DiaryEntry(it.id, it.mediaId, it.title, it.year, it.posterUrl, it.watchedDate, it.rating, it.note, it.createdAt)
+        }
+        return DiaryCsvExporter.export(entries)
+    }
+
+    suspend fun loadLiveChannels(): Pair<List<LiveChannel>, Map<String, ChannelEpg>> = withContext(Dispatchers.IO) {
+        val liveCfg = getActiveConfig()?.lives?.firstOrNull() ?: return@withContext emptyList<LiveChannel>() to emptyMap()
+        val raw = runCatching {
+            okHttpClient.newCall(Request.Builder().url(liveCfg.url).build()).execute().use { it.body?.string().orEmpty() }
+        }.getOrDefault("")
+        val channels = LivePlaylistParser.parse(raw)
+        val epg = if (liveCfg.epgUrl.isNotBlank()) {
+            runCatching {
+                okHttpClient.newCall(Request.Builder().url(liveCfg.epgUrl).build()).execute().use { resp ->
+                    resp.body?.byteStream()?.let { XmltvEpgParser.parse(it, System.currentTimeMillis()) }.orEmpty()
+                }
+            }.getOrDefault(emptyMap())
+        } else emptyMap()
+        channels to epg
+    }
+
+    suspend fun updateTmdbSettings(baseUrl: String, imageBaseUrl: String, apiKey: String) {
+        prefs.setTmdbConfig(baseUrl, imageBaseUrl, apiKey)
+    }
+}

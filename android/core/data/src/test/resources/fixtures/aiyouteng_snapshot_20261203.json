@@ -1,0 +1,816 @@
+{
+  "snapshotId": "2026-12-03-frozen",
+  "fetchedAt": 1796261971000,
+  "entries": [
+    {
+      "platform": "IQIYI",
+      "kind": "TV",
+      "rank": 1,
+      "rawTitle": "两京十五日",
+      "year": 2026,
+      "posterUrl": "https://pic9.iqiyipic.com/image/20261118/ea/9d/a_100693385_m_601_m8.jpg",
+      "meta": "2026 / 古装 / 成毅 王和"
+    },
+    {
+      "platform": "IQIYI",
+      "kind": "TV",
+      "rank": 2,
+      "rawTitle": "风生水起",
+      "year": 2026,
+      "posterUrl": "https://pic1.iqiyipic.com/image/20261130/27/ef/a_101682454_m_601_m9.jpg",
+      "meta": "2026 / 悬疑 复仇 / 韩东君 傅菁"
+    },
+    {
+      "platform": "IQIYI",
+      "kind": "TV",
+      "rank": 3,
+      "rawTitle": "小城良方",
+      "year": 2026,
+      "posterUrl": "https://pic6.iqiyipic.com/image/20261102/1e/06/a_100692840_m_601_m8.jpg",
+      "meta": "2026 / 都市 当代 / 肖战 丁嘉丽"
+    },
+    {
+      "platform": "IQIYI",
+      "kind": "TV",
+      "rank": 4,
+      "rawTitle": "伟大的长征",
+      "year": 2026,
+      "posterUrl": "https://pic5.iqiyipic.com/image/20261009/f0/68/a_100688277_m_601_m6.jpg",
+      "meta": "2026 / 历史革命 领袖人物 / 于和伟 王劲松"
+    },
+    {
+      "platform": "IQIYI",
+      "kind": "TV",
+      "rank": 5,
+      "rawTitle": "骨鉴卿心",
+      "year": 2026,
+      "posterUrl": "https://pic8.iqiyipic.com/image/20261130/8b/7e/a_100888867_m_601_m8.jpg",
+      "meta": "2026 / 爱情 网剧 / 胡意旋 程相"
+    },
+    {
+      "platform": "IQIYI",
+      "kind": "TV",
+      "rank": 6,
+      "rawTitle": "折月亮",
+      "year": 2026,
+      "posterUrl": "https://pic8.iqiyipic.com/image/20261106/4d/10/a_100671203_m_601_m7.jpg",
+      "meta": "2026 / 爱情 剧情 / 卢昱晓 林一"
+    },
+    {
+      "platform": "IQIYI",
+      "kind": "TV",
+      "rank": 7,
+      "rawTitle": "罪恶拼图",
+      "year": 2026,
+      "posterUrl": "https://pic9.iqiyipic.com/image/20261123/8d/c9/a_101491085_m_601_m4.jpg",
+      "meta": "2026 / 悬疑 罪案 / 戚砚笛 傅菁"
+    },
+    {
+      "platform": "IQIYI",
+      "kind": "TV",
+      "rank": 8,
+      "rawTitle": "蒸蒸日上",
+      "year": 2026,
+      "posterUrl": "https://pic3.iqiyipic.com/image/20261023/db/5e/a_101548097_m_601_m5.jpg",
+      "meta": "2026 / 都市 生活 / 王皓 高叶"
+    },
+    {
+      "platform": "IQIYI",
+      "kind": "TV",
+      "rank": 9,
+      "rawTitle": "莲花楼",
+      "year": 2023,
+      "posterUrl": "https://pic9.iqiyipic.com/image/20240920/e5/43/a_100517696_m_601_m35.jpg",
+      "meta": "2023 / 武侠 古装 / 成毅 曾舜晞"
+    },
+    {
+      "platform": "IQIYI",
+      "kind": "TV",
+      "rank": 10,
+      "rawTitle": "错嫁仇门",
+      "year": 2026,
+      "posterUrl": "https://pic9.iqiyipic.com/image/20261202/28/d0/a_101845068_m_601_m4.jpg",
+      "meta": "2026 / 古装 复仇 / 萧婉卿 霍沐安"
+    },
+    {
+      "platform": "IQIYI",
+      "kind": "TV",
+      "rank": 11,
+      "rawTitle": "成何体统",
+      "year": 2026,
+      "posterUrl": "https://pic2.iqiyipic.com/image/20260206/31/1c/a_100604014_m_601_m9.jpg",
+      "meta": "2026 / 爱情 古装 / 王楚然 丞磊"
+    },
+    {
+      "platform": "IQIYI",
+      "kind": "TV",
+      "rank": 12,
+      "rawTitle": "我和妈妈的长征",
+      "year": 2026,
+      "posterUrl": "https://pic0.iqiyipic.com/image/20261111/d7/6d/a_101791407_m_601_m3.jpg",
+      "meta": "2026 / 军旅 战争 / 童蕾 张桐"
+    },
+    {
+      "platform": "IQIYI",
+      "kind": "TV",
+      "rank": 13,
+      "rawTitle": "狂飙",
+      "year": 2023,
+      "posterUrl": "https://pic0.iqiyipic.com/image/20231113/8b/04/a_100476174_m_601_m44.jpg",
+      "meta": "2023 / 罪案 警匪 / 张译 张颂文"
+    },
+    {
+      "platform": "IQIYI",
+      "kind": "TV",
+      "rank": 14,
+      "rawTitle": "余红旧事",
+      "year": 2026,
+      "posterUrl": "https://pic6.iqiyipic.com/image/20260929/fd/8f/a_100801066_m_601_m5.jpg",
+      "meta": "2026 / 犯罪 当代 / 马伊琍 王佳佳"
+    },
+    {
+      "platform": "IQIYI",
+      "kind": "TV",
+      "rank": 15,
+      "rawTitle": "武林外传",
+      "year": 2006,
+      "posterUrl": "https://pic5.iqiyipic.com/image/20231109/65/80/a_50133980_m_601_m15.jpg",
+      "meta": "2006 / 古装 喜剧 / 闫妮 沙溢"
+    },
+    {
+      "platform": "IQIYI",
+      "kind": "MOVIE",
+      "rank": 1,
+      "rawTitle": "欢迎来龙餐馆",
+      "year": 2026,
+      "posterUrl": "https://pic8.iqiyipic.com/image/20261127/10/c4/v_211275582_m_601_m3.jpg",
+      "meta": "2026 / 喜剧 剧情 / 沈腾 蒋奇明"
+    },
+    {
+      "platform": "IQIYI",
+      "kind": "MOVIE",
+      "rank": 2,
+      "rawTitle": "八仙！",
+      "year": 2026,
+      "posterUrl": "https://pic8.iqiyipic.com/image/20261104/c4/32/v_200795824_m_601_m3.jpg",
+      "meta": "2026 / 喜剧 动画 / 陈浩 李绍哲"
+    },
+    {
+      "platform": "IQIYI",
+      "kind": "MOVIE",
+      "rank": 3,
+      "rawTitle": "蛇窝",
+      "year": 2026,
+      "posterUrl": "https://pic3.iqiyipic.com/image/20261201/cd/cc/v_251938943_m_601_m3.jpg",
+      "meta": "2026 / 惊悚 怪兽 / 罗亮 杨绘"
+    },
+    {
+      "platform": "IQIYI",
+      "kind": "MOVIE",
+      "rank": 4,
+      "rawTitle": "空枪",
+      "year": 2026,
+      "posterUrl": "https://pic3.iqiyipic.com/image/20261022/d2/7b/v_213276663_m_601_m3.jpg",
+      "meta": "2026 / 犯罪 剧情 / 朱一龙 檀健次"
+    },
+    {
+      "platform": "IQIYI",
+      "kind": "MOVIE",
+      "rank": 5,
+      "rawTitle": "疯狂动物城2",
+      "year": 2025,
+      "posterUrl": "https://pic5.iqiyipic.com/image/20260403/96/75/v_185154253_m_601_m4.jpg",
+      "meta": "2025 / 动画 冒险 / 金妮弗·古德温 杰森·贝特曼"
+    },
+    {
+      "platform": "IQIYI",
+      "kind": "MOVIE",
+      "rank": 6,
+      "rawTitle": "怒之杀",
+      "year": 2026,
+      "posterUrl": "https://pic1.iqiyipic.com/image/20261113/ab/d0/v_242257512_m_601_m2.jpg",
+      "meta": "2026 / 动作 犯罪 / 杰森·斯坦森 安娜贝尔·沃利斯"
+    },
+    {
+      "platform": "IQIYI",
+      "kind": "MOVIE",
+      "rank": 7,
+      "rawTitle": "去你的岛",
+      "year": 2026,
+      "posterUrl": "https://pic8.iqiyipic.com/image/20261201/8d/23/v_203994268_m_601_m3.jpg",
+      "meta": "2026 / 动画 爱情 / 杨茜云 张福正"
+    },
+    {
+      "platform": "IQIYI",
+      "kind": "MOVIE",
+      "rank": 8,
+      "rawTitle": "猎虎贰",
+      "year": 2026,
+      "posterUrl": "https://pic3.iqiyipic.com/image/20260811/95/a3/v_211722447_m_601_m10.jpg",
+      "meta": "2026 / 动作 犯罪 / 康磊 李先时"
+    },
+    {
+      "platform": "IQIYI",
+      "kind": "MOVIE",
+      "rank": 9,
+      "rawTitle": "借脸",
+      "year": 2026,
+      "posterUrl": "https://pic2.iqiyipic.com/image/20261124/03/78/v_250116710_m_601_m2.jpg",
+      "meta": "2026 / 犯罪 动作 / 李丽珊 马小花"
+    },
+    {
+      "platform": "IQIYI",
+      "kind": "MOVIE",
+      "rank": 10,
+      "rawTitle": "四渡",
+      "year": 2026,
+      "posterUrl": "https://pic9.iqiyipic.com/image/20261119/57/4d/v_191458255_m_601_m3.jpg",
+      "meta": "2026 / 战争 历史 / 刘烨 王雷"
+    },
+    {
+      "platform": "IQIYI",
+      "kind": "MOVIE",
+      "rank": 11,
+      "rawTitle": "敦煌英雄",
+      "year": 2026,
+      "posterUrl": "https://pic8.iqiyipic.com/image/20261029/12/a0/v_239186734_m_601_m3.jpg",
+      "meta": "2026 / 动作 武侠 / 章宇 窦骁"
+    },
+    {
+      "platform": "IQIYI",
+      "kind": "MOVIE",
+      "rank": 12,
+      "rawTitle": "饥饿河马",
+      "year": 2026,
+      "posterUrl": "https://pic2.iqiyipic.com/image/20261130/b6/e5/v_243931733_m_601_m2.jpg",
+      "meta": "2026 / 惊悚 恐怖 / 麦蒂森·达文波特 特蕾西·邦纳"
+    },
+    {
+      "platform": "IQIYI",
+      "kind": "MOVIE",
+      "rank": 13,
+      "rawTitle": "功夫女足",
+      "year": 2026,
+      "posterUrl": "https://pic8.iqiyipic.com/image/20261002/42/bf/v_203020750_m_601_m5.jpg",
+      "meta": "2026 / 喜剧 运动 / 张小斐 迪丽热巴"
+    },
+    {
+      "platform": "IQIYI",
+      "kind": "MOVIE",
+      "rank": 14,
+      "rawTitle": "生死制暴",
+      "year": 2026,
+      "posterUrl": "https://pic9.iqiyipic.com/image/20261117/2a/dd/v_243221778_m_601_m3.jpg",
+      "meta": "2026 / 动作 犯罪 / 张永华 陈立唯"
+    },
+    {
+      "platform": "IQIYI",
+      "kind": "MOVIE",
+      "rank": 15,
+      "rawTitle": "给阿嬷的情书",
+      "year": 2026,
+      "posterUrl": "https://pic4.iqiyipic.com/image/20260929/c8/15/v_197423896_m_601_m4.jpg",
+      "meta": "2026 / 家庭 剧情 / 李思潼 王彦桐"
+    },
+    {
+      "platform": "TENCENT",
+      "kind": "TV",
+      "rank": 1,
+      "rawTitle": "多喜一家人",
+      "year": 2026,
+      "posterUrl": "https://vcover-vt-pic.puui.qpic.cn/vcover_vt_pic/0/mzc002006266llu1794471085040/350",
+      "meta": "2026-11-16"
+    },
+    {
+      "platform": "TENCENT",
+      "kind": "TV",
+      "rank": 2,
+      "rawTitle": "风生水起",
+      "year": 2026,
+      "posterUrl": "https://vcover-vt-pic.puui.qpic.cn/vcover_vt_pic/0/mzc002009mpc3y61796011277158/350",
+      "meta": "2026-11-27"
+    },
+    {
+      "platform": "TENCENT",
+      "kind": "TV",
+      "rank": 3,
+      "rawTitle": "古乐风华录",
+      "year": 2026,
+      "posterUrl": "https://vcover-vt-pic.puui.qpic.cn/vcover_vt_pic/0/mzc002001plkc0p1744944076032/350",
+      "meta": "2026-11-29"
+    },
+    {
+      "platform": "TENCENT",
+      "kind": "TV",
+      "rank": 4,
+      "rawTitle": "走马上任",
+      "year": 2026,
+      "posterUrl": "https://vcover-vt-pic.puui.qpic.cn/vcover_vt_pic/0/mzc00200zsqz54y1788779388882/350",
+      "meta": "2026-11-02"
+    },
+    {
+      "platform": "TENCENT",
+      "kind": "TV",
+      "rank": 5,
+      "rawTitle": "尚公主",
+      "year": 2026,
+      "posterUrl": "https://vcover-vt-pic.puui.qpic.cn/vcover_vt_pic/0/mzc002001w361jz1756623922172/350",
+      "meta": "2026-10-23"
+    },
+    {
+      "platform": "TENCENT",
+      "kind": "TV",
+      "rank": 6,
+      "rawTitle": "伟大的长征",
+      "year": 2026,
+      "posterUrl": "https://vcover-vt-pic.puui.qpic.cn/vcover_vt_pic/0/mzc00200p1ilkw31791453823568/350",
+      "meta": "2026-10-09"
+    },
+    {
+      "platform": "TENCENT",
+      "kind": "TV",
+      "rank": 7,
+      "rawTitle": "玫瑰战争[普通话版]",
+      "year": 2026,
+      "posterUrl": "https://vcover-vt-pic.puui.qpic.cn/vcover_vt_pic/0/mzc0020005aceo21756260663695/350",
+      "meta": "2026-11-06"
+    },
+    {
+      "platform": "TENCENT",
+      "kind": "TV",
+      "rank": 8,
+      "rawTitle": "玫瑰战争[粤语版]",
+      "year": 2026,
+      "posterUrl": "https://vcover-vt-pic.puui.qpic.cn/vcover_vt_pic/0/mzc002007ircemz1756260651642/350",
+      "meta": "2026-11-06"
+    },
+    {
+      "platform": "TENCENT",
+      "kind": "TV",
+      "rank": 9,
+      "rawTitle": "兰香如故",
+      "year": 2026,
+      "posterUrl": "https://vcover-vt-pic.puui.qpic.cn/vcover_vt_pic/0/mzc00200803dr6b1788321761608/350",
+      "meta": "2026-09-11"
+    },
+    {
+      "platform": "TENCENT",
+      "kind": "TV",
+      "rank": 10,
+      "rawTitle": "醉梦",
+      "year": 2026,
+      "posterUrl": "https://vcover-vt-pic.puui.qpic.cn/vcover_vt_pic/0/mzc0020098xcllx1791773271942/350",
+      "meta": "2026-10-16"
+    },
+    {
+      "platform": "TENCENT",
+      "kind": "TV",
+      "rank": 11,
+      "rawTitle": "蒸蒸日上",
+      "year": 2026,
+      "posterUrl": "https://vcover-vt-pic.puui.qpic.cn/vcover_vt_pic/0/mzc002004k31fxg1792120805240/350",
+      "meta": "2026-10-10"
+    },
+    {
+      "platform": "TENCENT",
+      "kind": "TV",
+      "rank": 12,
+      "rawTitle": "美人余",
+      "year": 2026,
+      "posterUrl": "https://vcover-vt-pic.puui.qpic.cn/vcover_vt_pic/0/mzc00200xqdobf51791553666209/350",
+      "meta": "2026-10-09"
+    },
+    {
+      "platform": "TENCENT",
+      "kind": "TV",
+      "rank": 13,
+      "rawTitle": "逐玉",
+      "year": 2026,
+      "posterUrl": "https://vcover-vt-pic.puui.qpic.cn/vcover_vt_pic/0/mzc00200djsz2lc1750642371943/350",
+      "meta": "2026-03-06"
+    },
+    {
+      "platform": "TENCENT",
+      "kind": "TV",
+      "rank": 14,
+      "rawTitle": "莫离",
+      "year": 2026,
+      "posterUrl": "https://vcover-vt-pic.puui.qpic.cn/vcover_vt_pic/0/mzc00200mxo428o1780025981475/350",
+      "meta": "2026-06-09"
+    },
+    {
+      "platform": "TENCENT",
+      "kind": "TV",
+      "rank": 15,
+      "rawTitle": "庆余年第二季",
+      "year": 2024,
+      "posterUrl": "https://vcover-vt-pic.puui.qpic.cn/vcover_vt_pic/0/mzc002002kqssyu1715223183563/350",
+      "meta": "2024-05-16"
+    },
+    {
+      "platform": "TENCENT",
+      "kind": "MOVIE",
+      "rank": 1,
+      "rawTitle": "欢迎来龙餐馆",
+      "year": 2026,
+      "posterUrl": "https://vcover-vt-pic.puui.qpic.cn/vcover_vt_pic/0/mzc00200320xf0c1795404044856/350",
+      "meta": "2026-08-11"
+    },
+    {
+      "platform": "TENCENT",
+      "kind": "MOVIE",
+      "rank": 2,
+      "rawTitle": "去你的岛",
+      "year": 2026,
+      "posterUrl": "https://vcover-vt-pic.puui.qpic.cn/vcover_vt_pic/0/mzc00200g88qr8j1784560040446/350",
+      "meta": "2026-08-07"
+    },
+    {
+      "platform": "TENCENT",
+      "kind": "MOVIE",
+      "rank": 3,
+      "rawTitle": "四渡",
+      "year": 2026,
+      "posterUrl": "https://vcover-vt-pic.puui.qpic.cn/vcover_vt_pic/0/mzc00200nkevtjv1794824142331/350",
+      "meta": "2026-06-26"
+    },
+    {
+      "platform": "TENCENT",
+      "kind": "MOVIE",
+      "rank": 4,
+      "rawTitle": "八仙！",
+      "year": 2026,
+      "posterUrl": "https://vcover-vt-pic.puui.qpic.cn/vcover_vt_pic/0/mzc00200iivbt9k1793889845647/350",
+      "meta": "2026-07-24"
+    },
+    {
+      "platform": "TENCENT",
+      "kind": "MOVIE",
+      "rank": 5,
+      "rawTitle": "空枪",
+      "year": 2026,
+      "posterUrl": "https://vcover-vt-pic.puui.qpic.cn/vcover_vt_pic/0/mzc002000s9f77y1792674498014/350",
+      "meta": "2026-08-19"
+    },
+    {
+      "platform": "TENCENT",
+      "kind": "MOVIE",
+      "rank": 6,
+      "rawTitle": "蜘蛛侠：崭新之日",
+      "year": 2026,
+      "posterUrl": "https://vcover-vt-pic.puui.qpic.cn/vcover_vt_pic/0/mzc0020062b3p6v1793959695668/350",
+      "meta": "2026-07-29"
+    },
+    {
+      "platform": "TENCENT",
+      "kind": "MOVIE",
+      "rank": 7,
+      "rawTitle": "狼蛇行动",
+      "year": 2026,
+      "posterUrl": "https://vcover-vt-pic.puui.qpic.cn/vcover_vt_pic/0/mzc00200w84yrah1794910749288/350",
+      "meta": "2026-11-19"
+    },
+    {
+      "platform": "TENCENT",
+      "kind": "MOVIE",
+      "rank": 8,
+      "rawTitle": "千王1991",
+      "year": null,
+      "posterUrl": "https://vcover-vt-pic.puui.qpic.cn/vcover_vt_pic/0/ncq3i9wdv8gyknw1795770149366/350",
+      "meta": ""
+    },
+    {
+      "platform": "TENCENT",
+      "kind": "MOVIE",
+      "rank": 9,
+      "rawTitle": "疯狂动物城2",
+      "year": 2025,
+      "posterUrl": "https://vcover-vt-pic.puui.qpic.cn/vcover_vt_pic/0/mzc0020049e46wy1774949992646/350",
+      "meta": "2025-11-26"
+    },
+    {
+      "platform": "TENCENT",
+      "kind": "MOVIE",
+      "rank": 10,
+      "rawTitle": "穿普拉达的女王2",
+      "year": 2026,
+      "posterUrl": "https://vcover-vt-pic.puui.qpic.cn/vcover_vt_pic/0/mzc00200urc8oxx1794539758418/350",
+      "meta": "2026-11-18"
+    },
+    {
+      "platform": "TENCENT",
+      "kind": "MOVIE",
+      "rank": 11,
+      "rawTitle": "海洋奇缘：启航",
+      "year": 2026,
+      "posterUrl": "https://vcover-vt-pic.puui.qpic.cn/vcover_vt_pic/0/mzc00200pp0r8291795506912754/350",
+      "meta": "2026-07-10"
+    },
+    {
+      "platform": "TENCENT",
+      "kind": "MOVIE",
+      "rank": 12,
+      "rawTitle": "尘缘",
+      "year": 2026,
+      "posterUrl": "https://vcover-vt-pic.puui.qpic.cn/vcover_vt_pic/0/mzc002009ey1vbj1791952228571/350",
+      "meta": "2026-11-24"
+    },
+    {
+      "platform": "TENCENT",
+      "kind": "MOVIE",
+      "rank": 13,
+      "rawTitle": "寻找1999的月老",
+      "year": 2025,
+      "posterUrl": "https://vcover-vt-pic.puui.qpic.cn/vcover_vt_pic/0/mzc00200g2l3dmh1796092674900/350",
+      "meta": "2025-08-29"
+    },
+    {
+      "platform": "TENCENT",
+      "kind": "MOVIE",
+      "rank": 14,
+      "rawTitle": "补天",
+      "year": 2026,
+      "posterUrl": "https://vcover-vt-pic.puui.qpic.cn/vcover_vt_pic/0/mzc00200cxoeil91794208843582/350",
+      "meta": "2026-11-14"
+    },
+    {
+      "platform": "TENCENT",
+      "kind": "MOVIE",
+      "rank": 15,
+      "rawTitle": "功夫女足",
+      "year": 2026,
+      "posterUrl": "https://vcover-vt-pic.puui.qpic.cn/vcover_vt_pic/0/mzc00200in5doq61791019177137/350",
+      "meta": "2026-07-11"
+    },
+    {
+      "platform": "YOUKU",
+      "kind": "TV",
+      "rank": 1,
+      "rawTitle": "不为人知的故事",
+      "year": null,
+      "posterUrl": "http://liangcang-material.alicdn.com/prod/upload/237c0d74199b4144bd8f9c3281707535.webp.jpg",
+      "meta": "铭生厨房偷吻杨昭"
+    },
+    {
+      "platform": "YOUKU",
+      "kind": "TV",
+      "rank": 2,
+      "rawTitle": "无声的回响",
+      "year": null,
+      "posterUrl": "http://liangcang-material.alicdn.com/prod/upload/e1f7148782b9499fb34908dc1cbbe2bf.webp.jpg",
+      "meta": "渣男选妃诱骗少女"
+    },
+    {
+      "platform": "YOUKU",
+      "kind": "TV",
+      "rank": 3,
+      "rawTitle": "十万狂花入梦来",
+      "year": null,
+      "posterUrl": "http://liangcang-material.alicdn.com/prod/upload/e30d3406e3654f99bda9b6448e224b7f.webp.jpg",
+      "meta": "鸭毛亲手痛杀挚爱"
+    },
+    {
+      "platform": "YOUKU",
+      "kind": "TV",
+      "rank": 4,
+      "rawTitle": "谷雨",
+      "year": null,
+      "posterUrl": "http://liangcang-material.alicdn.com/prod/upload/dc3fafa6443b4bd5a6edc0ab8bed7785.webp.jpg",
+      "meta": "欧阳煦收死亡警告"
+    },
+    {
+      "platform": "YOUKU",
+      "kind": "TV",
+      "rank": 5,
+      "rawTitle": "嫁金钗",
+      "year": null,
+      "posterUrl": "http://liangcang-material.alicdn.com/prod/upload/b6d52edb82d74ff0b4c0b63b8079aac0.webp.jpg",
+      "meta": "魏娆复仇扳倒皇后"
+    },
+    {
+      "platform": "YOUKU",
+      "kind": "TV",
+      "rank": 6,
+      "rawTitle": "疾风劲草",
+      "year": null,
+      "posterUrl": "http://liangcang-material.alicdn.com/prod/upload/0c6d4302c8b0405a9b17daeff6e3c80d.webp.jpg",
+      "meta": "家庭煮夫变特工入间谍战"
+    },
+    {
+      "platform": "YOUKU",
+      "kind": "TV",
+      "rank": 7,
+      "rawTitle": "第五名发家",
+      "year": null,
+      "posterUrl": "http://liangcang-material.alicdn.com/prod/upload/b31e8c44e26a40e2af6ecbeb5e6b98a6.webp.jpg",
+      "meta": "回村开挂暴富称霸"
+    },
+    {
+      "platform": "YOUKU",
+      "kind": "TV",
+      "rank": 8,
+      "rawTitle": "裙下之臣",
+      "year": null,
+      "posterUrl": "http://liangcang-material.alicdn.com/prod/upload/6069970a66164af2af97fac31319a228.webp.jpg",
+      "meta": "宿敌重生被迫联姻"
+    },
+    {
+      "platform": "YOUKU",
+      "kind": "TV",
+      "rank": 9,
+      "rawTitle": "情链",
+      "year": null,
+      "posterUrl": "http://liangcang-material.alicdn.com/prod/upload/0140392aea254e57972c9cfde553148c.webp.jpg",
+      "meta": "霸总夫妇先孕后爱"
+    },
+    {
+      "platform": "YOUKU",
+      "kind": "TV",
+      "rank": 10,
+      "rawTitle": "从零到一的爱情",
+      "year": null,
+      "posterUrl": "http://liangcang-material.alicdn.com/prod/upload/1d6289a2f80940d1b2149802cf802fd0.webp.jpg",
+      "meta": "男强女强超爽甜恋"
+    },
+    {
+      "platform": "YOUKU",
+      "kind": "TV",
+      "rank": 11,
+      "rawTitle": "名门绅士之珍爱妙方",
+      "year": null,
+      "posterUrl": "http://liangcang-material.alicdn.com/prod/upload/f5cb5f208ffa42ac8e2650d0ddb08880.webp.jpg",
+      "meta": "腹黑公子一见钟情"
+    },
+    {
+      "platform": "YOUKU",
+      "kind": "TV",
+      "rank": 12,
+      "rawTitle": "早春晴朗",
+      "year": null,
+      "posterUrl": "http://liangcang-material.alicdn.com/prod/upload/a0adf7e76c9f4097910365c7f10fc504.webp.jpg",
+      "meta": ""
+    },
+    {
+      "platform": "YOUKU",
+      "kind": "TV",
+      "rank": 13,
+      "rawTitle": "雅姝的小镇生活",
+      "year": null,
+      "posterUrl": "http://liangcang-material.alicdn.com/prod/upload/176f30cc2bc54416831896f64a726810.webp.jpg",
+      "meta": ""
+    },
+    {
+      "platform": "YOUKU",
+      "kind": "TV",
+      "rank": 14,
+      "rawTitle": "东游记",
+      "year": null,
+      "posterUrl": "http://liangcang-material.alicdn.com/prod/upload/0a6601bf16bb4131813b5b1ec33785d7.webp.jpg",
+      "meta": ""
+    },
+    {
+      "platform": "YOUKU",
+      "kind": "TV",
+      "rank": 15,
+      "rawTitle": "一笑倾城",
+      "year": null,
+      "posterUrl": "http://liangcang-material.alicdn.com/prod/upload/5c7966b5d46f4b818cc3580a8e69c88b.webp.jpg",
+      "meta": ""
+    },
+    {
+      "platform": "YOUKU",
+      "kind": "MOVIE",
+      "rank": 1,
+      "rawTitle": "欢迎来龙餐馆",
+      "year": null,
+      "posterUrl": "http://liangcang-material.alicdn.com/prod/upload/f1ae886f50a94fc793479cd380d976a0.webp.jpg",
+      "meta": "龙餐馆变身庇护所"
+    },
+    {
+      "platform": "YOUKU",
+      "kind": "MOVIE",
+      "rank": 2,
+      "rawTitle": "四渡",
+      "year": null,
+      "posterUrl": "http://liangcang-material.alicdn.com/prod/upload/03083db9c01b4f4283d7349e022f3b80.webp.jpg",
+      "meta": "四渡赤水封神一战"
+    },
+    {
+      "platform": "YOUKU",
+      "kind": "MOVIE",
+      "rank": 3,
+      "rawTitle": "迷雾无边",
+      "year": null,
+      "posterUrl": "http://liangcang-material.alicdn.com/prod/upload/f73c6d38e4dd4ddf8c0acb6b3c9d1955.webp.jpg",
+      "meta": "一家三口密林求生"
+    },
+    {
+      "platform": "YOUKU",
+      "kind": "MOVIE",
+      "rank": 4,
+      "rawTitle": "饥饿河马",
+      "year": null,
+      "posterUrl": "http://liangcang-material.alicdn.com/prod/upload/3fb73aa2aae447528d854124b68c679f.webp.jpg",
+      "meta": "疯狂河马沼泽掠食"
+    },
+    {
+      "platform": "YOUKU",
+      "kind": "MOVIE",
+      "rank": 5,
+      "rawTitle": "前世杀手",
+      "year": null,
+      "posterUrl": "http://liangcang-material.alicdn.com/prod/upload/c0c1d20a3213451fa4bfa0ca65d5b7af.webp.jpg",
+      "meta": "催眠唤醒前世杀机"
+    },
+    {
+      "platform": "YOUKU",
+      "kind": "MOVIE",
+      "rank": 6,
+      "rawTitle": "情感价值",
+      "year": null,
+      "posterUrl": "http://liangcang-material.alicdn.com/prod/upload/8a6da558c8a3469092234792387c402f.webp.jpg",
+      "meta": "奥斯卡最佳国际片"
+    },
+    {
+      "platform": "YOUKU",
+      "kind": "MOVIE",
+      "rank": 7,
+      "rawTitle": "海洋奇缘：启航",
+      "year": null,
+      "posterUrl": "http://liangcang-material.alicdn.com/prod/upload/259c778be04b45d195efefef0bf2b955.webp.jpg",
+      "meta": "海岛少女勇闯大洋"
+    },
+    {
+      "platform": "YOUKU",
+      "kind": "MOVIE",
+      "rank": 8,
+      "rawTitle": "空枪",
+      "year": null,
+      "posterUrl": "http://liangcang-material.alicdn.com/prod/upload/a3a279be4fe04e7bbc2f03a421a53ce7.webp.jpg",
+      "meta": "伪善富豪深藏巨富"
+    },
+    {
+      "platform": "YOUKU",
+      "kind": "MOVIE",
+      "rank": 9,
+      "rawTitle": "731",
+      "year": null,
+      "posterUrl": "http://liangcang-material.alicdn.com/prod/upload/78dc66434713465ebe07f97a69505ad0.webp.jpg",
+      "meta": "揭露日军残酷暴行"
+    },
+    {
+      "platform": "YOUKU",
+      "kind": "MOVIE",
+      "rank": 10,
+      "rawTitle": "功夫女足",
+      "year": null,
+      "posterUrl": "http://liangcang-material.alicdn.com/prod/upload/535015930aa74d49b05ce113a26570f6.webp.jpg",
+      "meta": "热巴硬怼张小斐"
+    },
+    {
+      "platform": "YOUKU",
+      "kind": "MOVIE",
+      "rank": 11,
+      "rawTitle": "给阿嬷的情书",
+      "year": null,
+      "posterUrl": "http://liangcang-material.alicdn.com/prod/upload/77be51601a554db49adec096f0ee5c08.webp.jpg",
+      "meta": "女性互助温柔守候"
+    },
+    {
+      "platform": "YOUKU",
+      "kind": "MOVIE",
+      "rank": 12,
+      "rawTitle": "惊蛰无声",
+      "year": null,
+      "posterUrl": "http://liangcang-material.alicdn.com/prod/upload/2020f010f56044f9b53d1b8761d66450.webp.jpg",
+      "meta": ""
+    },
+    {
+      "platform": "YOUKU",
+      "kind": "MOVIE",
+      "rank": 13,
+      "rawTitle": "森中有林",
+      "year": null,
+      "posterUrl": "http://liangcang-material.alicdn.com/prod/upload/78ec77fc979d48b8baaa27c7e83fc59d.webp.jpg",
+      "meta": ""
+    },
+    {
+      "platform": "YOUKU",
+      "kind": "MOVIE",
+      "rank": 14,
+      "rawTitle": "唐伯虎点秋香",
+      "year": null,
+      "posterUrl": "http://liangcang-material.alicdn.com/prod/upload/4d13570a7c6343028fd12c774ce8682c.webp.jpg",
+      "meta": ""
+    },
+    {
+      "platform": "YOUKU",
+      "kind": "MOVIE",
+      "rank": 15,
+      "rawTitle": "变形金刚：超能勇士崛起",
+      "year": null,
+      "posterUrl": "http://m.ykimg.com/0584000064EEB33413EBC60CE50B78BA",
+      "meta": ""
+    }
+  ]
+}

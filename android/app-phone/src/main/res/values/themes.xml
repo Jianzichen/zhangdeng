@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.Reel" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/reel_ink</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+    <color name="reel_ink">#16130F</color>
+</resources>
