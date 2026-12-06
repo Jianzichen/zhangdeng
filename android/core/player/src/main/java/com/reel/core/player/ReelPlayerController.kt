@@ -1,14 +1,22 @@
 package com.reel.core.player
 
 import android.content.Context
+import android.media.audiofx.LoudnessEnhancer
 import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem as Media3Item
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioCapabilities
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import okhttp3.OkHttpClient
 
@@ -17,11 +25,17 @@ class ReelPlayerController(
     private val okHttpClient: OkHttpClient
 ) {
     private var _exoPlayer: ExoPlayer? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var activeAudioOptions: PlayerAudioOptions? = null
+
     val exoPlayer: ExoPlayer
-        get() = _exoPlayer ?: createPlayer(emptyMap()).also { _exoPlayer = it }
+        get() = _exoPlayer ?: createPlayer(emptyMap(), null).also { _exoPlayer = it }
 
     @OptIn(UnstableApi::class)
-    private fun createPlayer(headers: Map<String, String>): ExoPlayer {
+    private fun createPlayer(
+        headers: Map<String, String>,
+        audioOptions: PlayerAudioOptions?
+    ): ExoPlayer {
         val uaEntry = headers.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
         val otherHeaders = headers.filterKeys { !it.equals("User-Agent", ignoreCase = true) }
         val dataSourceFactory = OkHttpDataSource.Factory(okHttpClient)
@@ -29,9 +43,43 @@ class ReelPlayerController(
                 uaEntry?.value?.takeIf(String::isNotBlank)?.let { setUserAgent(it) }
                 if (otherHeaders.isNotEmpty()) setDefaultRequestProperties(otherHeaders)
             }
-        return ExoPlayer.Builder(context)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+
+        // Preserve exact existing phone behavior when audioOptions == null
+        if (audioOptions == null) {
+            return ExoPlayer.Builder(context)
+                .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+                .build()
+        }
+
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
+
+        val renderersFactory = object : DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink {
+                val builder = DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                if (!audioOptions.passthroughEnabled) {
+                    builder.setAudioCapabilities(AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
+                }
+                return builder.build()
+            }
+        }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+
+        return ExoPlayer.Builder(context, renderersFactory)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setAudioAttributes(audioAttributes, true)
+            .build()
+    }
+
+    fun configureAudioOptions(options: PlayerAudioOptions?) {
+        activeAudioOptions = options
     }
 
     @OptIn(UnstableApi::class)
@@ -41,8 +89,10 @@ class ReelPlayerController(
         onReady: ((firstFrameMs: Long) -> Unit)? = null,
         onError: ((PlaybackException) -> Unit)? = null
     ): ExoPlayer {
+        val audioOptions = activeAudioOptions
+        releaseLoudnessEnhancer()
         _exoPlayer?.release()
-        val player = createPlayer(request.headers)
+        val player = createPlayer(request.headers, audioOptions)
         _exoPlayer = player
         var retriedAsHls = false
         var reportedReady = false
@@ -52,6 +102,9 @@ class ReelPlayerController(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY && !reportedReady) {
                     reportedReady = true
+                    if (audioOptions?.voiceEnhanceEnabled == true) {
+                        setVoiceEnhance(true)
+                    }
                     val elapsed = (android.os.SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
                     onReady?.invoke(elapsed)
                 }
@@ -115,9 +168,80 @@ class ReelPlayerController(
         )
     }
 
+    @OptIn(UnstableApi::class)
+    fun setVoiceEnhance(enabled: Boolean) {
+        val p = _exoPlayer ?: return
+        if (!enabled) {
+            releaseLoudnessEnhancer()
+            return
+        }
+        val sessionId = p.audioSessionId
+        if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId == 0) return
+        runCatching {
+            releaseLoudnessEnhancer()
+            loudnessEnhancer = LoudnessEnhancer(sessionId).apply {
+                setTargetGain(450) // +4.5 dB dialogue lift
+                this.enabled = true
+            }
+        }
+    }
+
+    fun getAudioTracks(): List<AudioTrackInfo> {
+        val p = _exoPlayer ?: return emptyList()
+        val passthrough = activeAudioOptions?.passthroughEnabled == true
+        val result = mutableListOf<AudioTrackInfo>()
+        p.currentTracks.groups.forEachIndexed { groupIdx, group ->
+            if (group.type != C.TRACK_TYPE_AUDIO) return@forEachIndexed
+            for (trackIdx in 0 until group.length) {
+                val format = group.getTrackFormat(trackIdx)
+                val badge = TvAudioCapabilities.formatAudioBadge(
+                    mimeType = format.sampleMimeType,
+                    channelCount = format.channelCount,
+                    passthrough = passthrough
+                )
+                val lang = format.language?.takeIf { it.isNotBlank() && it != "und" }
+                val label = listOfNotNull(format.label?.takeIf(String::isNotBlank), lang)
+                    .joinToString(" · ")
+                    .ifBlank { "音轨 ${result.size + 1}" }
+                result += AudioTrackInfo(
+                    groupIndex = groupIdx,
+                    trackIndex = trackIdx,
+                    label = label,
+                    codecBadge = badge,
+                    channels = format.channelCount.coerceAtLeast(0),
+                    isSelected = group.isTrackSelected(trackIdx),
+                    isPassthroughActive = passthrough && TvAudioCapabilities.isSurroundOrPassthroughCodec(format.sampleMimeType)
+                )
+            }
+        }
+        return result
+    }
+
+    fun selectAudioTrack(groupIndex: Int, trackIndex: Int) {
+        val p = _exoPlayer ?: return
+        val group = p.currentTracks.groups.getOrNull(groupIndex) ?: return
+        if (trackIndex !in 0 until group.length) return
+        p.trackSelectionParameters = p.trackSelectionParameters
+            .buildUpon()
+            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, listOf(trackIndex)))
+            .build()
+    }
+
+    fun currentAudioBadge(): String {
+        val selected = getAudioTracks().firstOrNull { it.isSelected }
+        return selected?.codecBadge.orEmpty()
+    }
+
+    private fun releaseLoudnessEnhancer() {
+        runCatching { loudnessEnhancer?.release() }
+        loudnessEnhancer = null
+    }
+
     fun release() {
+        releaseLoudnessEnhancer()
         _exoPlayer?.release()
         _exoPlayer = null
+        activeAudioOptions = null
     }
 
     companion object {

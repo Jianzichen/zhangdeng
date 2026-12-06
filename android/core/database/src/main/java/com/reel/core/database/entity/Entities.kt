@@ -99,3 +99,13 @@ data class SourceConfigEntity(
     val isActive: Boolean,
     val updatedAt: Long
 )
+
+@Entity(tableName = "live_sources")
+data class LiveSourceEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val urlOrFilePath: String,
+    val epgUrl: String = "",
+    val isLocalFile: Boolean = false,
+    val updatedAt: Long
+)

@@ -3,8 +3,8 @@ package com.reel.phone.navigation
 import android.net.Uri
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LocalMovies
@@ -15,7 +15,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.navigation.NavType
 import androidx.navigation.compose.*
 import androidx.navigation.navArgument
@@ -44,28 +46,32 @@ private enum class TopTab(val route: String, val label: String, val icon: ImageV
 fun ReelNavHost() {
     val navController = rememberNavController()
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val isWideScreen = configuration.screenWidthDp >= 600
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
-    val showBottomBar = TopTab.entries.any { it.route == currentRoute }
+    val showTopNav = TopTab.entries.any { it.route == currentRoute }
+
+    val navigateToTab: (TopTab) -> Unit = { tab ->
+        if (currentRoute != tab.route) {
+            navController.navigate(tab.route) {
+                popUpTo(TopTab.HOME.route) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    }
 
     Scaffold(
         containerColor = ReelColors.Ink,
         bottomBar = {
-            if (showBottomBar) {
+            if (showTopNav && !isWideScreen) {
                 NavigationBar(containerColor = ReelColors.Ink.copy(alpha = 0.96f)) {
                     TopTab.entries.forEach { tab ->
                         val selected = currentRoute == tab.route
                         NavigationBarItem(
                             selected = selected,
-                            onClick = {
-                                if (!selected) {
-                                    navController.navigate(tab.route) {
-                                        popUpTo(TopTab.HOME.route) { saveState = true }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                }
-                            },
+                            onClick = { navigateToTab(tab) },
                             icon = { Icon(tab.icon, contentDescription = tab.label) },
                             label = { Text(tab.label) },
                             colors = NavigationBarItemDefaults.colors(
@@ -81,7 +87,40 @@ fun ReelNavHost() {
             }
         }
     ) { _ ->
-        Box(Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(ReelColors.Ink)
+        ) {
+            if (showTopNav && isWideScreen) {
+                NavigationRail(
+                    containerColor = ReelColors.Ink2,
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                ) {
+                    Spacer(Modifier.height(16.dp))
+                    TopTab.entries.forEach { tab ->
+                        val selected = currentRoute == tab.route
+                        NavigationRailItem(
+                            selected = selected,
+                            onClick = { navigateToTab(tab) },
+                            icon = { Icon(tab.icon, contentDescription = tab.label) },
+                            label = { Text(tab.label) },
+                            colors = NavigationRailItemDefaults.colors(
+                                selectedIconColor = ReelColors.Lamp,
+                                selectedTextColor = ReelColors.Paper,
+                                indicatorColor = ReelColors.Lamp.copy(alpha = 0.16f),
+                                unselectedIconColor = ReelColors.Faint,
+                                unselectedTextColor = ReelColors.Faint
+                            )
+                        )
+                    }
+                }
+                VerticalDivider(color = ReelColors.Line)
+            }
+            Box(Modifier.weight(1f).fillMaxHeight()) {
             NavHost(
                 navController = navController,
                 startDestination = TopTab.HOME.route,
@@ -241,6 +280,7 @@ fun ReelNavHost() {
                     )
                 }
             }
+        }
         }
     }
 }

@@ -24,7 +24,8 @@ object DatabaseModule {
                 ReelDatabase.MIGRATION_2_3,
                 ReelDatabase.MIGRATION_3_4,
                 ReelDatabase.MIGRATION_4_5,
-                ReelDatabase.MIGRATION_5_6
+                ReelDatabase.MIGRATION_5_6,
+                ReelDatabase.MIGRATION_6_7
             )
             .fallbackToDestructiveMigration()
             .build()
@@ -38,4 +39,5 @@ object DatabaseModule {
     @Provides fun provideAggregatedHomeDao(db: ReelDatabase): AggregatedHomeDao = db.aggregatedHomeDao()
     @Provides fun providePlayabilityDao(db: ReelDatabase): PlayabilityDao = db.playabilityDao()
     @Provides fun provideTrendingDao(db: ReelDatabase): TrendingDao = db.trendingDao()
+    @Provides fun provideLiveSourceDao(db: ReelDatabase): LiveSourceDao = db.liveSourceDao()
 }

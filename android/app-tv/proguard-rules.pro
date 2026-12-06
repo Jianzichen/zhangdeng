@@ -1,0 +1,3 @@
+-keep class com.github.catvod.** { *; }
+-keep class com.reel.core.model.** { *; }
+-dontwarn com.github.catvod.**

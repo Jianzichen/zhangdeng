@@ -1,6 +1,7 @@
 package com.reel.phone
 
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -34,8 +35,25 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var updateChecker: AppUpdateChecker
 
+    private fun syncPhonePortraitPolicy() {
+        // Keep standard phones (<600dp) cleanly in portrait (especially when returning from landscape PlayerActivity),
+        // while allowing unfolded foldables & tablets (>=600dp) to rotate freely!
+        val isLargeScreen = resources.configuration.smallestScreenWidthDp >= 600
+        requestedOrientation = if (isLargeScreen) {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        syncPhonePortraitPolicy()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        syncPhonePortraitPolicy()
         // Always force dark transparent system bars regardless of device light/dark mode
         // Prevents Huawei/HarmonyOS, Xiaomi/HyperOS, OPPO, Vivo from drawing a white bottom bar
         // or rendering black status-bar icons on our dark #16130F theme.

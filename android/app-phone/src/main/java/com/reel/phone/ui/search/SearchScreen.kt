@@ -38,7 +38,9 @@ import com.reel.core.model.AggregatedVod
 import com.reel.core.model.MediaItem
 import com.reel.core.model.MediaKind
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -60,40 +62,63 @@ data class SearchUiState(
     val query: String = "",
     val searching: Boolean = false,
     val results: List<SearchResultEntry> = emptyList(),
+    val suggestions: List<MediaRepository.SearchSuggestion> = emptyList(),
     val activeFilter: String = "全部",
     val searched: Boolean = false,
     val history: List<String> = emptyList()
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class SearchViewModel @Inject constructor(
     private val repository: MediaRepository
 ) : ViewModel() {
+    private val scopeFlow = MutableStateFlow("home")
     private val _state = MutableStateFlow(SearchUiState())
     val state: StateFlow<SearchUiState> = _state.asStateFlow()
     private var searchJob: Job? = null
+    private var suggestJob: Job? = null
 
     init {
         viewModelScope.launch {
-            repository.observeSearchHistory().collect { hist ->
+            scopeFlow.flatMapLatest { sc ->
+                repository.observeSearchHistory(sc)
+            }.collect { hist ->
                 _state.update { it.copy(history = hist) }
             }
         }
     }
 
     fun setScope(scope: String) {
-        if (_state.value.scope != scope) {
+        if (scopeFlow.value != scope) {
+            scopeFlow.value = scope
             _state.update { it.copy(scope = scope, activeFilter = "全部") }
         }
     }
 
     fun updateQuery(q: String) {
+        val trimmed = q.trim()
         _state.update {
             it.copy(
                 query = q,
-                searched = if (q.isBlank()) false else it.searched,
-                results = if (q.isBlank()) emptyList() else it.results
+                searched = false,
+                searching = false,
+                results = if (trimmed.isEmpty()) emptyList() else it.results,
+                suggestions = if (trimmed.isEmpty()) emptyList() else it.suggestions
             )
+        }
+        suggestJob?.cancel()
+        if (trimmed.isEmpty()) return
+        val scope = _state.value.scope
+        suggestJob = viewModelScope.launch {
+            delay(150)
+            runCatching {
+                repository.suggestTitlesFlow(trimmed, scope).collect { list ->
+                    if (!_state.value.searched && _state.value.query.trim() == trimmed) {
+                        _state.update { it.copy(suggestions = list) }
+                    }
+                }
+            }
         }
     }
 
@@ -102,21 +127,33 @@ class SearchViewModel @Inject constructor(
     }
 
     fun removeHistoryItem(keyword: String) {
-        viewModelScope.launch { repository.removeSearchHistory(keyword) }
+        val sc = scopeFlow.value
+        viewModelScope.launch { repository.removeSearchHistory(keyword, sc) }
     }
 
     fun clearHistory() {
-        viewModelScope.launch { repository.clearSearchHistory() }
+        val sc = scopeFlow.value
+        viewModelScope.launch { repository.clearSearchHistory(sc) }
     }
 
     fun submit(overrideQuery: String? = null) {
         val kw = (overrideQuery ?: _state.value.query).trim()
         if (kw.isBlank()) return
-        val scope = _state.value.scope
+        val scope = scopeFlow.value
+        suggestJob?.cancel()
         searchJob?.cancel()
-        _state.update { it.copy(query = kw, searching = true, searched = true, results = emptyList(), activeFilter = "全部") }
+        _state.update {
+            it.copy(
+                query = kw,
+                searching = true,
+                searched = true,
+                results = emptyList(),
+                suggestions = emptyList(),
+                activeFilter = "全部"
+            )
+        }
         searchJob = viewModelScope.launch {
-            repository.addSearchHistory(kw)
+            repository.addSearchHistory(kw, scope)
             runCatching {
                 repository.searchStreaming(kw, scope).collect { items ->
                     val entries = items.map { item ->
@@ -287,6 +324,66 @@ fun SearchScreen(
             state.searching && state.results.isEmpty() -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = ReelColors.Lamp)
+                }
+            }
+            !state.searched && state.query.isNotBlank() -> {
+                // Live Title Autocomplete Suggestions (hot titles ranked first)
+                if (state.suggestions.isNotEmpty()) {
+                    LazyColumn(
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(state.suggestions, key = { "sug:${it.title}:${it.year}" }) { s ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { viewModel.submit(s.title) }
+                                    .padding(vertical = 12.dp, horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Search,
+                                    contentDescription = null,
+                                    tint = if (s.isLocalHot) ReelColors.Lamp else ReelColors.Dim,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = s.title,
+                                    fontSize = 15.sp,
+                                    color = ReelColors.Paper,
+                                    maxLines = 1,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (s.isLocalHot) {
+                                    Surface(
+                                        color = ReelColors.Lamp.copy(alpha = 0.14f),
+                                        shape = RoundedCornerShape(4.dp)
+                                    ) {
+                                        Text(
+                                            text = "热播",
+                                            fontSize = 10.sp,
+                                            color = ReelColors.Lamp,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                                if (s.tag.isNotBlank()) {
+                                    Text(
+                                        text = s.tag,
+                                        fontSize = 11.5.sp,
+                                        color = ReelColors.Dim
+                                    )
+                                }
+                            }
+                            HorizontalDivider(color = ReelColors.Line)
+                        }
+                    }
+                } else {
+                    Box(Modifier.fillMaxSize().padding(bottom = 80.dp), contentAlignment = Alignment.Center) {
+                        Text("按回车或点击右侧搜索图标查找「${state.query.trim()}」", fontSize = 13.5.sp, color = ReelColors.Dim)
+                    }
                 }
             }
             !state.searched -> {

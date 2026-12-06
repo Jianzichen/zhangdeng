@@ -130,6 +130,45 @@ class DoubanClient @Inject constructor(
         }.getOrNull()
     }
 
+    data class DoubanSuggestion(
+        val title: String,
+        val year: Int?,
+        val kindLabel: String
+    )
+
+    /**
+     * Keyless real-time movie/TV title autocomplete from Douban's subject_suggest endpoint.
+     */
+    suspend fun suggestTitles(query: String, limit: Int = 8): List<DoubanSuggestion> = withContext(Dispatchers.IO) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return@withContext emptyList()
+        val encoded = runCatching { URLEncoder.encode(clean, "UTF-8") }.getOrNull() ?: return@withContext emptyList()
+        val req = Request.Builder()
+            .url("https://movie.douban.com/j/subject_suggest?q=$encoded")
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
+            .header("Referer", REFERER)
+            .build()
+        runCatching {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext emptyList()
+                val body = resp.body?.string().orEmpty()
+                if (!body.startsWith("[")) return@withContext emptyList()
+                val arr = json.parseToJsonElement(body).jsonArray
+                arr.mapNotNull { el ->
+                    val obj = el as? JsonObject ?: return@mapNotNull null
+                    val title = obj["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (title.isBlank()) return@mapNotNull null
+                    val type = obj["type"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    if (type.isNotBlank() && type != "movie" && type != "tv") return@mapNotNull null
+                    val year = obj["year"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+                    val ep = obj["episode"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val kindLabel = if (type == "tv" || ep.isNotBlank()) "剧集" else "电影"
+                    DoubanSuggestion(title = title, year = year, kindLabel = kindLabel)
+                }.distinctBy { normalizeForMatch(it.title) }.take(limit)
+            }
+        }.getOrDefault(emptyList())
+    }
+
     private fun normalizeForMatch(s: String): String =
         s.lowercase().replace(Regex("[\\s·・:：\\-—_《》【】()（）!！?？,，.。]"), "")
 }

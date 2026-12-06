@@ -22,9 +22,10 @@ import com.reel.core.database.entity.*
         RouteEntryEntity::class,
         PlayabilityRecordEntity::class,
         TrendingSnapshotEntity::class,
-        TrendingMatchRecordEntity::class
+        TrendingMatchRecordEntity::class,
+        LiveSourceEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class ReelDatabase : RoomDatabase() {
@@ -37,6 +38,7 @@ abstract class ReelDatabase : RoomDatabase() {
     abstract fun aggregatedHomeDao(): AggregatedHomeDao
     abstract fun playabilityDao(): PlayabilityDao
     abstract fun trendingDao(): TrendingDao
+    abstract fun liveSourceDao(): LiveSourceDao
 
     companion object {
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -151,6 +153,22 @@ abstract class ReelDatabase : RoomDatabase() {
                     "DELETE FROM `diary_entries` WHERE id NOT IN (" +
                         "SELECT MAX(id) FROM `diary_entries` GROUP BY `mediaId`" +
                         ")"
+                )
+            }
+        }
+
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """CREATE TABLE IF NOT EXISTS `live_sources` (
+                        `id` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `urlOrFilePath` TEXT NOT NULL,
+                        `epgUrl` TEXT NOT NULL DEFAULT '',
+                        `isLocalFile` INTEGER NOT NULL DEFAULT 0,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )"""
                 )
             }
         }

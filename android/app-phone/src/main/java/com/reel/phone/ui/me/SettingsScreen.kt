@@ -137,8 +137,9 @@ class SettingsViewModel @Inject constructor(
                 } else {
                     _updateStatusText.value = "当前已是最新版本（v${BuildConfig.VERSION_NAME}）"
                 }
-            }.onFailure {
-                _updateStatusText.value = "检查更新失败，请检查网络后重试"
+            }.onFailure { err ->
+                val detail = err.message?.take(40)?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
+                _updateStatusText.value = "检查更新失败（$detail），请稍后重试"
             }
         }
     }
@@ -215,7 +216,10 @@ fun SettingsScreen(
             LazyColumn(
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.weight(1f)
+                modifier = Modifier
+                    .weight(1f)
+                    .widthIn(max = 720.dp)
+                    .align(Alignment.CenterHorizontally)
             ) {
                 item {
                     SettingsRowCard(

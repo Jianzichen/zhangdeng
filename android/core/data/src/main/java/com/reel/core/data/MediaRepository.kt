@@ -1,6 +1,10 @@
 package com.reel.core.data
 
+import android.content.Context
 import com.reel.core.data.home.HealthCheckScheduler
+import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
+import java.util.UUID
 import com.reel.core.data.home.HomeAggregator
 import com.reel.core.database.dao.*
 import com.reel.core.database.entity.*
@@ -45,6 +49,7 @@ class MediaRepository @Inject constructor(
     private val aggregatedHomeDao: AggregatedHomeDao,
     private val playabilityDao: PlayabilityDao,
     private val trendingDao: TrendingDao,
+    private val liveSourceDao: LiveSourceDao,
     private val prefs: ReelPreferences,
     private val sourceAggregator: SourceAggregator,
     private val metadataEnricher: MetadataEnricher,
@@ -56,7 +61,8 @@ class MediaRepository @Inject constructor(
     private val tmdbClient: com.reel.core.metadata.TmdbClient,
     private val doubanClient: com.reel.core.metadata.DoubanClient,
     private val okHttpClient: OkHttpClient,
-    private val followedUpdateNotifier: com.reel.core.data.notify.FollowedUpdateNotifier
+    private val followedUpdateNotifier: com.reel.core.data.notify.FollowedUpdateNotifier,
+    @ApplicationContext private val appContext: Context
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val mediaMemoryCache = ConcurrentHashMap<String, MediaItem>()
@@ -124,13 +130,13 @@ class MediaRepository @Inject constructor(
         return null
     }
 
-    fun observeSearchHistory(): Flow<List<String>> = prefs.searchHistory
+    fun observeSearchHistory(scope: String = "home"): Flow<List<String>> = prefs.observeSearchHistory(scope)
 
-    suspend fun addSearchHistory(keyword: String) = prefs.addSearchHistory(keyword)
+    suspend fun addSearchHistory(keyword: String, scope: String = "home") = prefs.addSearchHistory(keyword, scope)
 
-    suspend fun removeSearchHistory(keyword: String) = prefs.removeSearchHistory(keyword)
+    suspend fun removeSearchHistory(keyword: String, scope: String = "home") = prefs.removeSearchHistory(keyword, scope)
 
-    suspend fun clearSearchHistory() = prefs.clearSearchHistory()
+    suspend fun clearSearchHistory(scope: String = "home") = prefs.clearSearchHistory(scope)
 
     fun observeFollowedShows(): Flow<List<FollowedShow>> =
         watchlistDao.observeAll().map { list ->
@@ -237,7 +243,9 @@ class MediaRepository @Inject constructor(
             if (cfgs.none { it.isActive }) return@combine emptyList()
             list.filterNot { e ->
                 val meta = "${e.title} ${e.unifiedCategory} ${e.posterUrl.orEmpty()} ${e.contentKindReason}"
-                com.reel.core.data.home.CategoryMapper.isBilibiliText(meta) ||
+                e.kind == MediaKind.ANIME.name ||
+                    com.reel.core.data.home.CategoryMapper.isAnimeOrDonghua(e.unifiedCategory, e.title) ||
+                    com.reel.core.data.home.CategoryMapper.isBilibiliText(meta) ||
                     com.reel.core.data.home.CategoryMapper.isRankListPlaceholderTitle(e.title) ||
                     com.reel.core.data.home.CategoryMapper.isHongGuoSite(e.mergeKey, e.title)
             }.map { it.toMediaItem().also(::cacheMedia) }
@@ -297,7 +305,8 @@ class MediaRepository @Inject constructor(
         return source.map { list ->
             list.filterNot { e ->
                 e.isShortDrama ||
-                    com.reel.core.data.home.CategoryMapper.isLikelyShortDrama(e.unifiedCategory, e.title, e.latestRemarks)
+                    com.reel.core.data.home.CategoryMapper.isLikelyShortDrama(e.unifiedCategory, e.title, e.latestRemarks) ||
+                    com.reel.core.data.home.CategoryMapper.isSportsOrLiveMatch(e.unifiedCategory, e.title)
             }.map { it.toMediaItem().also(::cacheMedia) }
         }
     }
@@ -421,7 +430,11 @@ class MediaRepository @Inject constructor(
         sectionKey.startsWith("category:") -> {
             val cat = sectionKey.removePrefix("category:")
             aggregatedHomeDao.observeByCategory(cat, limit).map { list ->
-                list.map { TrendingCardItem(it.toMediaItem().also(::cacheMedia), it.latestRemarks) }
+                list.filterNot { e ->
+                    e.isShortDrama ||
+                        com.reel.core.data.home.CategoryMapper.isLikelyShortDrama(e.unifiedCategory, e.title, e.latestRemarks) ||
+                        com.reel.core.data.home.CategoryMapper.isSportsOrLiveMatch(e.unifiedCategory, e.title)
+                }.map { TrendingCardItem(it.toMediaItem().also(::cacheMedia), it.latestRemarks) }
             }
         }
 
@@ -797,6 +810,113 @@ class MediaRepository @Inject constructor(
             .map { it.second }
     }
 
+    data class SearchSuggestion(
+        val title: String,
+        val year: Int? = null,
+        val tag: String = "",
+        val isLocalHot: Boolean = false
+    )
+
+    /**
+     * Two-layer live title autocomplete:
+     * 1) Instant (<15ms) local hot catalog hits (ranked by prefix match + hot rankScore).
+     * 2) Keyless Douban popular suggestions merged & deduplicated (hot local hits stay on top).
+     */
+    fun suggestTitlesFlow(query: String, scope: String): Flow<List<SearchSuggestion>> = flow {
+        val kw = query.trim()
+        if (kw.isEmpty()) {
+            emit(emptyList())
+            return@flow
+        }
+        val qNorm = normalizeForSearch(kw)
+        if (qNorm.isEmpty()) {
+            emit(emptyList())
+            return@flow
+        }
+
+        // Layer 1: Instant local hot catalog (strictly scoped)
+        val localPool = if (scope == "short_drama") {
+            runCatching { aggregatedHomeDao.observeShortDramas(400).first() }.getOrDefault(emptyList())
+        } else {
+            runCatching { aggregatedHomeDao.getAllFilmsByHot(500) }.getOrDefault(emptyList())
+        }
+        val knownShortNorms: Set<String> = if (scope == "library") {
+            runCatching { aggregatedHomeDao.observeShortDramas(400).first() }
+                .getOrDefault(emptyList())
+                .map { normalizeForSearch(it.title) }
+                .toSet()
+        } else emptySet()
+
+        val localFilms = localPool
+            .filter { e ->
+                val tNorm = normalizeForSearch(e.title)
+                val isShort = e.isShortDrama ||
+                    com.reel.core.data.home.CategoryMapper.isLikelyShortDrama(e.unifiedCategory, e.title, e.latestRemarks)
+                tNorm.contains(qNorm) && when (scope) {
+                    "short_drama" -> isShort
+                    "library" -> !isShort && tNorm !in knownShortNorms
+                    else -> true
+                }
+            }
+            .sortedWith(
+                compareByDescending<AggregatedFilmEntity> { normalizeForSearch(it.title).startsWith(qNorm) }
+                    .thenByDescending { it.rankScore }
+            )
+            .distinctBy { normalizeForSearch(it.title) }
+            .take(8)
+
+        val localSuggestions = localFilms.map { e ->
+            val isShort = e.isShortDrama ||
+                com.reel.core.data.home.CategoryMapper.isLikelyShortDrama(e.unifiedCategory, e.title, e.latestRemarks)
+            val kindTag = when {
+                isShort -> "短剧"
+                e.kind == MediaKind.ANIME.name -> "动漫"
+                e.kind == MediaKind.VARIETY.name -> "综艺"
+                e.kind == MediaKind.MOVIE.name || e.kind == MediaKind.DOCUMENTARY.name -> "电影"
+                else -> "剧集"
+            }
+            SearchSuggestion(
+                title = e.title,
+                year = e.year,
+                tag = listOfNotNull(e.year?.toString(), kindTag).joinToString(" · "),
+                isLocalHot = true
+            )
+        }
+        emit(localSuggestions)
+
+        // Layer 2: Douban popular suggestions (strictly skipped for short_drama; short-drama titles filtered out for library)
+        if (scope != "short_drama") {
+            val doubanList = runCatching { doubanClient.suggestTitles(kw, limit = 8) }.getOrDefault(emptyList())
+            if (doubanList.isNotEmpty()) {
+                val merged = LinkedHashMap<String, SearchSuggestion>()
+                for (s in localSuggestions) {
+                    merged.putIfAbsent(normalizeForSearch(s.title), s)
+                }
+                for (d in doubanList) {
+                    val norm = normalizeForSearch(d.title)
+                    if (norm.isEmpty() || merged.containsKey(norm)) continue
+                    if (scope == "library") {
+                        val isShortTitle = norm in knownShortNorms ||
+                            com.reel.core.data.home.CategoryMapper.isLikelyShortDrama("", d.title, "")
+                        if (isShortTitle) continue
+                    }
+                    merged[norm] = SearchSuggestion(
+                        title = d.title,
+                        year = d.year,
+                        tag = listOfNotNull(d.year?.toString(), d.kindLabel).joinToString(" · "),
+                        isLocalHot = false
+                    )
+                }
+                val ranked = merged.values.sortedWith(
+                    compareByDescending<SearchSuggestion> { normalizeForSearch(it.title).startsWith(qNorm) }
+                        .thenByDescending { it.isLocalHot }
+                        .thenByDescending { it.year ?: 0 }
+                ).take(10)
+                emit(ranked)
+            }
+        }
+    }
+
     /**
      * Ultra-fast progressive search:
      * 1) Instant (<20ms) local Room cache hits appear immediately.
@@ -910,7 +1030,8 @@ class MediaRepository @Inject constructor(
             ).mapNotNull { (title, entities) ->
                 val filtered = entities.filterNot { e ->
                     e.isShortDrama ||
-                        com.reel.core.data.home.CategoryMapper.isLikelyShortDrama(e.unifiedCategory, e.title, e.latestRemarks)
+                        com.reel.core.data.home.CategoryMapper.isLikelyShortDrama(e.unifiedCategory, e.title, e.latestRemarks) ||
+                        com.reel.core.data.home.CategoryMapper.isSportsOrLiveMatch(e.unifiedCategory, e.title)
                 }
                 if (filtered.isEmpty()) null
                 else HomeCategoryShelf(title, title, filtered.map { it.toMediaItem().also(::cacheMedia) })
@@ -1707,20 +1828,112 @@ class MediaRepository @Inject constructor(
         return DiaryCsvExporter.export(entries)
     }
 
+    fun observeLiveSources(): Flow<List<LiveSourceEntity>> = liveSourceDao.observeAll()
+
+    fun observeActiveLiveSourceId(): Flow<String?> = prefs.activeLiveSourceId
+
+    suspend fun importLiveSourceUrl(
+        name: String,
+        url: String,
+        epgUrl: String = ""
+    ): LiveSourceEntity = withContext(Dispatchers.IO) {
+        val cleanUrl = url.trim()
+        require(cleanUrl.startsWith("http://") || cleanUrl.startsWith("https://")) {
+            "直播源地址必须以 http:// 或 https:// 开头"
+        }
+        val entity = LiveSourceEntity(
+            id = "live_" + UUID.randomUUID().toString().take(8),
+            name = name.trim().ifBlank { cleanUrl.substringAfterLast('/').ifBlank { "自定义直播源" } },
+            urlOrFilePath = cleanUrl,
+            epgUrl = epgUrl.trim(),
+            isLocalFile = false,
+            updatedAt = System.currentTimeMillis()
+        )
+        liveSourceDao.upsert(entity)
+        prefs.setActiveLiveSourceId(entity.id)
+        entity
+    }
+
+    suspend fun importLiveSourceContent(
+        name: String,
+        rawContent: String,
+        epgUrl: String = ""
+    ): LiveSourceEntity = withContext(Dispatchers.IO) {
+        require(rawContent.isNotBlank()) { "直播源内容不能为空" }
+        val id = "live_" + UUID.randomUUID().toString().take(8)
+        val dir = File(appContext.filesDir, "live_sources").apply { mkdirs() }
+        val target = File(dir, "$id.m3u")
+        target.writeText(rawContent, Charsets.UTF_8)
+        val entity = LiveSourceEntity(
+            id = id,
+            name = name.trim().ifBlank { "本地直播源" },
+            urlOrFilePath = target.absolutePath,
+            epgUrl = epgUrl.trim(),
+            isLocalFile = true,
+            updatedAt = System.currentTimeMillis()
+        )
+        liveSourceDao.upsert(entity)
+        prefs.setActiveLiveSourceId(entity.id)
+        entity
+    }
+
+    suspend fun selectLiveSource(id: String?) {
+        prefs.setActiveLiveSourceId(id)
+    }
+
+    suspend fun deleteLiveSource(id: String) = withContext(Dispatchers.IO) {
+        val existing = liveSourceDao.getById(id)
+        if (existing?.isLocalFile == true) {
+            runCatching { File(existing.urlOrFilePath).delete() }
+        }
+        liveSourceDao.deleteById(id)
+        if (prefs.getActiveLiveSourceId() == id) {
+            prefs.setActiveLiveSourceId(null)
+        }
+    }
+
     suspend fun loadLiveChannels(): Pair<List<LiveChannel>, Map<String, ChannelEpg>> = withContext(Dispatchers.IO) {
+        val activeId = prefs.getActiveLiveSourceId()
+        if (!activeId.isNullOrBlank()) {
+            val standalone = liveSourceDao.getById(activeId)
+            if (standalone != null) {
+                val raw = if (standalone.isLocalFile) {
+                    val file = File(standalone.urlOrFilePath)
+                    if (file.exists()) runCatching { file.readText(Charsets.UTF_8) }.getOrNull() else null
+                } else {
+                    runCatching {
+                        okHttpClient.newCall(Request.Builder().url(standalone.urlOrFilePath).build())
+                            .execute().use { it.body?.string().orEmpty() }
+                    }.getOrNull()
+                }
+                if (!raw.isNullOrBlank()) {
+                    val channels = LivePlaylistParser.parse(raw)
+                    val epg = fetchEpg(standalone.epgUrl)
+                    return@withContext channels to epg
+                }
+            }
+            // Standalone live source missing/unreadable: clear active selection and fall back to TVBox lives
+            if (standalone == null || (standalone.isLocalFile && !File(standalone.urlOrFilePath).exists())) {
+                prefs.setActiveLiveSourceId(null)
+            }
+        }
+
         val liveCfg = getActiveConfig()?.lives?.firstOrNull() ?: return@withContext emptyList<LiveChannel>() to emptyMap()
         val raw = runCatching {
             okHttpClient.newCall(Request.Builder().url(liveCfg.url).build()).execute().use { it.body?.string().orEmpty() }
         }.getOrDefault("")
         val channels = LivePlaylistParser.parse(raw)
-        val epg = if (liveCfg.epgUrl.isNotBlank()) {
-            runCatching {
-                okHttpClient.newCall(Request.Builder().url(liveCfg.epgUrl).build()).execute().use { resp ->
-                    resp.body?.byteStream()?.let { XmltvEpgParser.parse(it, System.currentTimeMillis()) }.orEmpty()
-                }
-            }.getOrDefault(emptyMap())
-        } else emptyMap()
+        val epg = fetchEpg(liveCfg.epgUrl)
         channels to epg
+    }
+
+    private fun fetchEpg(epgUrl: String): Map<String, ChannelEpg> {
+        if (epgUrl.isBlank()) return emptyMap()
+        return runCatching {
+            okHttpClient.newCall(Request.Builder().url(epgUrl).build()).execute().use { resp ->
+                resp.body?.byteStream()?.let { XmltvEpgParser.parse(it, System.currentTimeMillis()) }.orEmpty()
+            }
+        }.getOrDefault(emptyMap())
     }
 
     suspend fun updateTmdbSettings(baseUrl: String, imageBaseUrl: String, apiKey: String) {

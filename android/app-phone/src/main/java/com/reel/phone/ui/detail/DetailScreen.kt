@@ -77,8 +77,13 @@ fun DetailScreen(
         val ready = state.routeState as? RouteState.Ready
         val directIndices = ready?.routes?.indices?.filter { ready.routes[it].routeType == RouteType.DIRECT }.orEmpty()
 
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxHeight()
+                .fillMaxWidth()
+                .widthIn(max = 860.dp)
+                .navigationBarsPadding(),
             contentPadding = PaddingValues(bottom = 48.dp)
         ) {
             // Backdrop + Back button
@@ -369,6 +374,7 @@ fun DetailScreen(
                     }
                 }
             }
+        }
         }
     }
 }

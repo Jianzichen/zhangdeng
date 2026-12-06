@@ -23,7 +23,7 @@
 
 ## 下载安装
 
-- **直接下载最新 APK（v0.2.1）**：[zhangdeng-v0.2.1-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/v0.2.1/zhangdeng-v0.2.1-release.apk)
+- **直接下载最新 APK（v0.2.2）**：[zhangdeng-v0.2.2-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/v0.2.2/zhangdeng-v0.2.2-release.apk)
 - **全部历史版本与更新日志**：[GitHub Releases](https://github.com/Jianzichen/zhangdeng/releases/latest)
 
 > 系统要求：Android 8.0 及以上。安装后可在 **「我的 → 右上角设置 → 关于 → 检查更新」** 一键检测新版本。
@@ -52,4 +52,4 @@
 cd android
 ./gradlew :app-phone:assembleRelease
 ```
-输出 APK 位于 `android/app-phone/build/outputs/apk/release/zhangdeng-v0.2.1-release.apk`。
+输出 APK 位于 `android/app-phone/build/outputs/apk/release/zhangdeng-v0.2.2-release.apk`。

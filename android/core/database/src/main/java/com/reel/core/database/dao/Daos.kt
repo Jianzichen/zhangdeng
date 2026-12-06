@@ -144,3 +144,18 @@ interface SourceConfigDao {
     @Query("DELETE FROM source_configs WHERE id = :id")
     suspend fun delete(id: String)
 }
+
+@Dao
+interface LiveSourceDao {
+    @Query("SELECT * FROM live_sources ORDER BY updatedAt DESC")
+    fun observeAll(): Flow<List<LiveSourceEntity>>
+
+    @Query("SELECT * FROM live_sources WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): LiveSourceEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: LiveSourceEntity)
+
+    @Query("DELETE FROM live_sources WHERE id = :id")
+    suspend fun deleteById(id: String)
+}

@@ -1,0 +1,358 @@
+package com.reel.tv.ui.live
+
+import android.view.KeyEvent
+import androidx.annotation.OptIn
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.PlayerView
+import com.reel.core.designsystem.theme.ReelColors
+import com.reel.core.player.MediaRequest
+import com.reel.core.player.PlayerAudioOptions
+import com.reel.core.player.ReelPlayerController
+import com.reel.tv.ui.components.LanQrDialog
+import com.reel.tv.ui.components.TvActionButton
+import com.reel.tv.ui.components.TvFocusCard
+import com.reel.tv.ui.components.TvOverscanPadding
+import kotlinx.coroutines.delay
+
+@OptIn(UnstableApi::class)
+@Composable
+fun TvLiveScreen(
+    registerKeyHandler: (((KeyEvent) -> Boolean)?) -> Unit,
+    onExitLive: () -> Unit,
+    viewModel: TvLiveViewModel = hiltViewModel()
+) {
+    val context = LocalContext.current
+    val state by viewModel.uiState.collectAsState()
+    val controller = remember { ReelPlayerController(context, viewModel.okHttpClient) }
+    var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
+    var showDrawer by remember { mutableStateOf(false) }
+    var showLanDialog by remember { mutableStateOf(false) }
+    var selectedGroup by remember { mutableStateOf("全部频道") }
+    var digitBuffer by remember { mutableStateOf("") }
+    var bannerText by remember { mutableStateOf("") }
+
+    val currentChannel = state.channels.getOrNull(state.currentIndex)
+    val currentStreamUrl = currentChannel?.streams?.getOrNull(state.currentStreamIndex)
+
+    // Play current live channel whenever index or backup stream changes
+    LaunchedEffect(currentStreamUrl, state.passthroughEnabled, state.voiceEnhanceEnabled) {
+        val url = currentStreamUrl ?: return@LaunchedEffect
+        val ch = currentChannel ?: return@LaunchedEffect
+        bannerText = "${ch.number}. ${ch.name}"
+        controller.configureAudioOptions(
+            PlayerAudioOptions(
+                passthroughEnabled = state.passthroughEnabled,
+                voiceEnhanceEnabled = state.voiceEnhanceEnabled
+            )
+        )
+        val exo = controller.play(
+            request = MediaRequest(cleanUrl = url, headers = emptyMap()),
+            onReady = {},
+            onError = {
+                if (!viewModel.nextBackupStream()) {
+                    bannerText = "${ch.name} 暂时无法播放，按左键切换其他台"
+                }
+            }
+        )
+        playerViewRef?.player = exo
+    }
+
+    // 1.5s debounce for 0-9 numeric remote channel jump
+    LaunchedEffect(digitBuffer) {
+        if (digitBuffer.isBlank()) return@LaunchedEffect
+        delay(1_500L)
+        val num = digitBuffer.toIntOrNull()
+        digitBuffer = ""
+        if (num != null && !viewModel.jumpByNumber(num)) {
+            bannerText = "未找到第 $num 台"
+        }
+    }
+
+    // Auto-hide channel banner after 4s
+    LaunchedEffect(bannerText) {
+        if (bannerText.isBlank()) return@LaunchedEffect
+        delay(4_000L)
+        bannerText = ""
+    }
+
+    // D-pad remote shortcuts for elders
+    LaunchedEffect(showDrawer, state.channels.size) {
+        registerKeyHandler { event ->
+            if (event.action != KeyEvent.ACTION_DOWN) return@registerKeyHandler false
+            val digit = when (event.keyCode) {
+                in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> (event.keyCode - KeyEvent.KEYCODE_0).toString()
+                in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9 -> (event.keyCode - KeyEvent.KEYCODE_NUMPAD_0).toString()
+                else -> null
+            }
+            if (digit != null) {
+                digitBuffer = (digitBuffer + digit).take(4)
+                return@registerKeyHandler true
+            }
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_BACK -> {
+                    if (showDrawer) {
+                        showDrawer = false
+                        true
+                    } else {
+                        onExitLive()
+                        true
+                    }
+                }
+                KeyEvent.KEYCODE_DPAD_UP -> {
+                    if (!showDrawer) {
+                        viewModel.stepChannel(isUpKey = true)
+                        true
+                    } else false
+                }
+                KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    if (!showDrawer) {
+                        viewModel.stepChannel(isUpKey = false)
+                        true
+                    } else false
+                }
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    if (!showDrawer) {
+                        showDrawer = true
+                        true
+                    } else false
+                }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    if (!showDrawer) {
+                        if (!viewModel.nextBackupStream()) {
+                            bannerText = "当前频道暂无其他备用源"
+                        }
+                        true
+                    } else false
+                }
+                else -> false
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            registerKeyHandler(null)
+            controller.release()
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+        if (state.channels.isEmpty()) {
+            Column(
+                modifier = Modifier.align(Alignment.Center).padding(TvOverscanPadding.Content),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Text(
+                    text = state.statusText.ifBlank { "暂无直播频道" },
+                    color = ReelColors.Paper,
+                    fontFamily = FontFamily.Serif,
+                    fontSize = 24.sp
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    TvActionButton(text = "手机扫码导入直播源", primary = true, onClick = { showLanDialog = true })
+                    TvActionButton(text = "返回首页", onClick = onExitLive)
+                }
+            }
+        } else {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        useController = false
+                        playerViewRef = this
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+
+            // Numeric jump OSD
+            if (digitBuffer.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(TvOverscanPadding.Content)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(ReelColors.Ink.copy(alpha = 0.88f))
+                        .padding(horizontal = 24.dp, vertical = 12.dp)
+                ) {
+                    Text(
+                        text = digitBuffer,
+                        color = ReelColors.Lamp,
+                        fontSize = 42.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                }
+            }
+
+            // Bottom channel info + EPG banner
+            if (bannerText.isNotBlank() && !showDrawer && currentChannel != null) {
+                val epg = state.epgMap[currentChannel.name]
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(TvOverscanPadding.Content)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(ReelColors.Ink.copy(alpha = 0.86f))
+                        .padding(horizontal = 24.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = bannerText,
+                        color = ReelColors.Paper,
+                        fontFamily = FontFamily.Serif,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 26.sp
+                    )
+                    if (epg?.current != null) {
+                        Text("正在播出：${epg.current!!.title}", color = ReelColors.Lamp, fontSize = 15.sp)
+                    }
+                    if (epg?.next != null) {
+                        Text("即将播出：${epg.next!!.title}", color = ReelColors.Dim, fontSize = 14.sp)
+                    }
+                    Text(
+                        text = "上下键换台 · 确定/左键选台 · 右键切备用源 · 数字键直达",
+                        color = ReelColors.Faint,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+
+            // Elder-friendly dual-column channel + EPG drawer
+            if (showDrawer) {
+                val groups = remember(state.channels, state.favoriteUrls) {
+                    val rawGroups = state.channels.map { it.group.ifBlank { "未分组" } }.distinct()
+                    listOf("常用收藏", "全部频道") + rawGroups
+                }
+                val filteredChannels = remember(state.channels, state.favoriteUrls, selectedGroup) {
+                    when (selectedGroup) {
+                        "常用收藏" -> state.channels.filter { ch -> ch.streams.any { it in state.favoriteUrls } }
+                        "全部频道" -> state.channels
+                        else -> state.channels.filter { it.group.ifBlank { "未分组" } == selectedGroup }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .width(660.dp)
+                        .background(ReelColors.Ink.copy(alpha = 0.94f))
+                        .padding(
+                            start = TvOverscanPadding.Horizontal,
+                            top = TvOverscanPadding.Vertical,
+                            bottom = TvOverscanPadding.Vertical,
+                            end = 20.dp
+                        ),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    LazyColumn(
+                        modifier = Modifier.width(170.dp).fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(groups) { g ->
+                            TvActionButton(
+                                text = g,
+                                primary = g == selectedGroup,
+                                onClick = { selectedGroup = g },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+
+                    LazyColumn(
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(filteredChannels, key = { "${it.number}_${it.id}" }) { ch ->
+                            val globalIdx = state.channels.indexOf(ch)
+                            val isFav = ch.streams.any { it in state.favoriteUrls }
+                            val epg = state.epgMap[ch.name]
+                            TvFocusCard(
+                                onClick = {
+                                    viewModel.selectChannel(globalIdx)
+                                    showDrawer = false
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${ch.number}. ${ch.name}",
+                                            color = if (globalIdx == state.currentIndex) ReelColors.Lamp else ReelColors.Paper,
+                                            fontSize = 18.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        epg?.current?.let { cur ->
+                                            Text(
+                                                text = cur.title,
+                                                color = ReelColors.Dim,
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    TvActionButton(
+                                        text = if (isFav) "★" else "☆",
+                                        onClick = { viewModel.toggleFavorite(ch) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showLanDialog) {
+            LanQrDialog(
+                title = "扫码导入直播源",
+                onEvent = viewModel::handleLanEvent,
+                onDismiss = { showLanDialog = false }
+            )
+        }
+    }
+}

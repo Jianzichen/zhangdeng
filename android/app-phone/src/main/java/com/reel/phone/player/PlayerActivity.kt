@@ -15,6 +15,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.input.pointer.pointerInput
@@ -98,11 +99,18 @@ class PlayerActivity : ComponentActivity() {
                 title = title.ifBlank { cachedMedia?.title.orEmpty() },
                 remarks = cachedMedia?.remarks.orEmpty()
             )
-        isPortraitMode = isShortDrama
-        requestedOrientation = if (isPortraitMode) {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        val isTablet = resources.configuration.smallestScreenWidthDp >= 600
+        isPortraitMode = if (isTablet) {
+            resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
         } else {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            isShortDrama
+        }
+        if (!isTablet) {
+            requestedOrientation = if (isPortraitMode) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }
         }
         val routes = cachedMedia?.routes.orEmpty()
 
@@ -418,11 +426,48 @@ private fun PlayerScreen(
     }
 
     var longPressMode by remember { mutableStateOf<String?>(null) } // "ff" | "rw" | null
+    var isDraggingSeek by remember { mutableStateOf(false) }
+    var dragBasePosMs by remember { mutableLongStateOf(0L) }
+    var dragDeltaMs by remember { mutableLongStateOf(0L) }
+    var dragTargetPosMs by remember { mutableLongStateOf(0L) }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .pointerInput(drawerMode, isLiveStream, durationMs) {
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        if (drawerMode != null || isLiveStream || durationMs <= 0L) return@detectHorizontalDragGestures
+                        if (longPressMode != null) {
+                            controller.setSpeed(speeds[speedIdx])
+                            longPressMode = null
+                        }
+                        dragBasePosMs = controller.currentPositionMs().coerceAtLeast(0L)
+                        dragDeltaMs = 0L
+                        dragTargetPosMs = dragBasePosMs
+                        isDraggingSeek = true
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        if (!isDraggingSeek || durationMs <= 0L) return@detectHorizontalDragGestures
+                        change.consume()
+                        val fullWidthSpanMs = (durationMs * 0.15).toLong().coerceIn(60_000L, 180_000L)
+                        val deltaThisStep = ((dragAmount / size.width.coerceAtLeast(1)) * fullWidthSpanMs).toLong()
+                        dragDeltaMs += deltaThisStep
+                        dragTargetPosMs = (dragBasePosMs + dragDeltaMs).coerceIn(0L, durationMs)
+                    },
+                    onDragEnd = {
+                        if (isDraggingSeek) {
+                            controller.seekTo(dragTargetPosMs)
+                            positionMs = dragTargetPosMs
+                            isDraggingSeek = false
+                        }
+                    },
+                    onDragCancel = {
+                        isDraggingSeek = false
+                    }
+                )
+            }
             .pointerInput(speeds, speedIdx, drawerMode, isLiveStream) {
                 detectTapGestures(
                     onTap = {
@@ -483,6 +528,39 @@ private fun PlayerScreen(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
                 )
+            }
+        }
+
+        if (isDraggingSeek) {
+            val deltaSec = ((dragTargetPosMs - dragBasePosMs) / 1000L)
+            val deltaLabel = when {
+                deltaSec > 0 -> "+${deltaSec}s"
+                deltaSec < 0 -> "${deltaSec}s"
+                else -> "0s"
+            }
+            Surface(
+                color = Color(0xD916130F),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.align(Alignment.Center)
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 12.dp)
+                ) {
+                    Text(
+                        text = "${formatTime(dragTargetPosMs)} / ${formatTime(durationMs)}",
+                        color = ReelColors.Paper,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = deltaLabel,
+                        color = ReelColors.Lamp,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
         }
 

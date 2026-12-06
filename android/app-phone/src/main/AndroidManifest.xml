@@ -7,6 +7,16 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+
+    <supports-screens
+        android:anyDensity="true"
+        android:largeScreens="true"
+        android:normalScreens="true"
+        android:resizeable="true"
+        android:smallScreens="true"
+        android:xlargeScreens="true" />
 
     <application
         android:name=".ReelApplication"
@@ -19,11 +29,12 @@
         android:theme="@style/Theme.Reel"
         android:usesCleartextTraffic="true">
 
-        <!-- Full-screen, ultra-tall aspect ratio & punch-hole/foldable adaptation for Huawei/HarmonyOS, Xiaomi, OPPO, Vivo -->
+        <!-- Full-screen, ultra-tall aspect ratio & punch-hole/foldable/tablet adaptation for Huawei/HarmonyOS, Xiaomi, OPPO, Vivo -->
         <meta-data android:name="android.max_aspect" android:value="2.4" />
         <meta-data android:name="android.notch_support" android:value="true" />
         <meta-data android:name="notch.config" android:value="landscape|portrait" />
         <meta-data android:name="EasyGoClient" android:value="false" />
+        <meta-data android:name="android.allow_multiple_resumed_activities" android:value="true" />
 
         <activity
             android:name=".MainActivity"
@@ -48,7 +59,7 @@
         <activity
             android:name=".ui.sources.PortraitCaptureActivity"
             android:exported="false"
-            android:screenOrientation="portrait"
+            android:screenOrientation="behind"
             android:stateNotNeeded="true"
             android:theme="@style/zxing_CaptureTheme"
             android:windowSoftInputMode="stateAlwaysHidden" />

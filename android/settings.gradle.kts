@@ -28,6 +28,7 @@ dependencyResolutionManagement {
 rootProject.name = "Reel"
 
 include(":app-phone")
+include(":app-tv")
 include(":core:model")
 include(":core:designsystem")
 include(":core:database")

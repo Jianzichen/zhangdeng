@@ -12,10 +12,17 @@ data class CategoryClassification(
  * Short dramas / comic dramas are isolated into their own section and bypass TMDB.
  */
 object CategoryMapper {
+    private val ANIME_CATEGORY_KEYWORDS = listOf(
+        "动漫", "动画", "国漫", "日漫", "美漫", "韩漫", "番剧", "年番", "新番", "ova",
+        "国产动漫", "日本动漫", "欧美动漫", "3d动画", "3d动漫", "少儿", "卡通"
+    )
+    private val ANIME_TITLE_KEYWORDS = listOf(
+        "年番", "剧场版", "番外篇", "特别篇ova", "国漫", "动画版", "3d动画"
+    )
     private val SHORT_DRAMA_KEYWORDS = listOf(
-        "短剧", "微短剧", "爽剧", "爽文", "女频", "男频", "漫剧", "漫短", "动态漫", "ai漫", "竖屏剧",
+        "短剧", "微短剧", "爽剧", "爽文", "女频", "男频", "漫剧", "漫短", "ai漫", "竖屏剧",
         "甜宠短", "古装仙侠", "现代都市", "年代穿越", "脑洞悬疑", "反转爽", "都市脑洞", "重生民国",
-        "女频恋爱", "有声动漫", "萌宝", "情感短", "都市情感短"
+        "女频恋爱", "萌宝", "情感短", "都市情感短"
     )
     private val SHORT_DRAMA_TITLE_TROPES = listOf(
         "闪婚", "替嫁", "休夫", "退婚", "离婚后", "真千金", "假千金", "带球跑", "追妻", "火葬场",
@@ -33,15 +40,37 @@ object CategoryMapper {
     private val DOMESTIC_REGIONS = listOf("中国", "大陆", "内地", "国产", "香港", "台湾", "华语")
 
     private val BILIBILI_KEYWORDS = listOf("哔哩", "bilibili", "b站", "hdslb")
+    private val SPORTS_CATEGORY_KEYWORDS = listOf(
+        "体育", "赛事", "足球", "篮球", "球赛", "电竞", "拳击", "格斗", "排球", "网球",
+        "乒乓", "羽毛球", "赛车", "台球", "斯诺克", "nba", "cba", "ufc", "wwe",
+        "英超", "西甲", "意甲", "德甲", "法甲", "欧冠", "中超", "亚冠", "世界杯", "欧洲杯"
+    )
+    private val SPORTS_TITLE_REGEX = Regex(
+        "(?:\\d{1,2}月\\d{1,2}日.*?(?:赛季|常规赛|季后赛|联赛|杯赛|总决赛|全场|录像|集锦|回放|vs|对阵))" +
+            "|(?:\\d{2,4}[-–/]\\d{2,4}赛季)" +
+            "|(?:(?:nba|cba|wba|ufc|wwe|f1|英超|西甲|意甲|德甲|法甲|欧冠|欧联|中超|亚冠|世预赛|世界杯|欧洲杯|美洲杯|常规赛|季后赛|总决赛|全明星赛|斯诺克|乒乓球|羽毛球|网球公开赛))" +
+            "|(?:[\\u4e00-\\u9fa5a-zA-Z0-9]{2,}\\s*vs\\s*[\\u4e00-\\u9fa5a-zA-Z0-9]{2,}.*?(?:全场|录像|集锦|回放|常规赛|季后赛|联赛|杯|轮|男篮|女篮|男足|女足|女排|国足))",
+        RegexOption.IGNORE_CASE
+    )
     private val RANK_PLACEHOLDER_REGEX = Regex(
         "(必看榜|热播榜|新剧榜|飙升榜|人气榜|推荐榜|热搜榜|完结榜|收藏榜|口碑榜|好评榜|免费榜|畅销榜|经典榜|总榜|排行榜|榜单$|[\\-—·].*榜$)"
     )
+
+    fun isAnimeOrDonghua(rawCategory: String, title: String = ""): Boolean {
+        val catLower = rawCategory.lowercase()
+        val titleLower = title.lowercase()
+        // Allow genuine short-drama "漫剧" / "ai漫剧" unless title explicitly marks 年番/剧场版
+        if (ANIME_TITLE_KEYWORDS.any { titleLower.contains(it) }) return true
+        if (catLower.contains("漫剧") || catLower.contains("ai漫")) return false
+        return ANIME_CATEGORY_KEYWORDS.any { catLower.contains(it) }
+    }
 
     fun isLikelyShortDrama(rawCategory: String, title: String = "", remarks: String = ""): Boolean {
         val catLower = rawCategory.lowercase()
         val titleLower = title.lowercase()
         val combined = "$catLower $titleLower"
         if (isBilibiliText(combined)) return false
+        if (isAnimeOrDonghua(rawCategory, title)) return false
         if (SHORT_DRAMA_KEYWORDS.any { catLower.contains(it) }) return true
         if (STRONG_SHORT_DRAMA_MARKERS.any { titleLower.contains(it) }) return true
         val epCount = EPISODE_COUNT_REGEX.find(remarks)?.groupValues?.getOrNull(1)?.toIntOrNull()
@@ -77,6 +106,14 @@ object CategoryMapper {
             t.contains("duanju") || t.contains("manju")
     }
 
+    fun isSportsOrLiveMatch(rawCategory: String, title: String = ""): Boolean {
+        val catLower = rawCategory.lowercase()
+        if (SPORTS_CATEGORY_KEYWORDS.any { catLower.contains(it) }) return true
+        val t = title.trim()
+        if (t.isEmpty()) return false
+        return SPORTS_TITLE_REGEX.containsMatchIn(t)
+    }
+
     fun isRankListPlaceholderTitle(title: String): Boolean {
         val t = title.trim()
         if (t.isEmpty()) return false
@@ -88,6 +125,12 @@ object CategoryMapper {
         val regLower = region.lowercase()
         val combined = "$catLower $title".lowercase()
 
+        if (isSportsOrLiveMatch(rawCategory, title)) {
+            return CategoryClassification(unifiedCategory = "体育赛事", isShortDrama = false)
+        }
+        if (isAnimeOrDonghua(rawCategory, title) || kind == MediaKind.ANIME) {
+            return CategoryClassification(unifiedCategory = "动漫", isShortDrama = false)
+        }
         if (!isBilibiliText(combined) && SHORT_DRAMA_KEYWORDS.any { combined.contains(it) }) {
             return CategoryClassification(unifiedCategory = "短剧漫剧", isShortDrama = true)
         }

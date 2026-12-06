@@ -6,6 +6,7 @@ import com.reel.core.model.RouteClassification
 import com.reel.core.model.RouteType
 import com.reel.core.model.SiteConfig
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okio.ByteString.Companion.decodeBase64
 
 /**
  * Extensible classifier separating DIRECT, PARSE, and CLOUD_DRIVE routes (Appendix §4).
@@ -67,7 +68,7 @@ object CloudDriveClassifier {
                     val rem = s.length % 4
                     if (rem == 0) s else s + "=".repeat(4 - rem)
                 }
-                String(java.util.Base64.getDecoder().decode(b64), Charsets.UTF_8)
+                b64.decodeBase64()?.utf8().orEmpty()
             }.getOrDefault("")
         } else ""
         val combined = "$cleanUrl $decodedPrefix $flag $siteName".lowercase()

@@ -1,9 +1,11 @@
 package com.reel.core.database.prefs
 
 import android.content.Context
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
@@ -26,7 +28,17 @@ class ReelPreferences @Inject constructor(
         val DOUBAN_HOT_ENABLED = booleanPreferencesKey("douban_hot_enabled")
         val SPIDER_WARNING_ACCEPTED = booleanPreferencesKey("spider_warning_accepted")
         val SEARCH_HISTORY = stringPreferencesKey("search_history_v1")
+        val SEARCH_HISTORY_LIBRARY = stringPreferencesKey("search_history_library_v1")
+        val SEARCH_HISTORY_SHORT_DRAMA = stringPreferencesKey("search_history_short_drama_v1")
         val HOME_SECTION_PREFS = stringPreferencesKey("home_section_prefs_v1")
+        val TV_HOME_SECTION_PREFS = stringPreferencesKey("tv_home_section_prefs_v1")
+        val TV_LAUNCH_DIRECTLY_TO_LIVE = booleanPreferencesKey("tv_launch_directly_to_live")
+        val TV_LIVE_CHANNEL_UP_IS_NEXT = booleanPreferencesKey("tv_live_channel_up_is_next")
+        val TV_AUDIO_PASSTHROUGH_ENABLED = booleanPreferencesKey("tv_audio_passthrough_enabled")
+        val TV_VOICE_ENHANCE_ENABLED = booleanPreferencesKey("tv_voice_enhance_enabled")
+        val TV_LAST_LIVE_CHANNEL_URL = stringPreferencesKey("tv_last_live_channel_url")
+        val TV_FAVORITE_LIVE_CHANNEL_URLS = stringSetPreferencesKey("tv_favorite_live_channel_urls")
+        val ACTIVE_LIVE_SOURCE_ID = stringPreferencesKey("active_live_source_id")
     }
 
     val activeSiteKey: Flow<String?> = context.reelDataStore.data.map { it[Keys.ACTIVE_SITE_KEY] }
@@ -51,38 +63,52 @@ class ReelPreferences @Inject constructor(
         it[Keys.SPIDER_WARNING_ACCEPTED] ?: false
     }
 
-    val searchHistory: Flow<List<String>> = context.reelDataStore.data.map { prefs ->
-        prefs[Keys.SEARCH_HISTORY].orEmpty()
-            .split("\u001F")
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
+    private fun searchHistoryKey(scope: String): Preferences.Key<String> = when (scope) {
+        "library" -> Keys.SEARCH_HISTORY_LIBRARY
+        "short_drama" -> Keys.SEARCH_HISTORY_SHORT_DRAMA
+        else -> Keys.SEARCH_HISTORY
     }
 
-    suspend fun addSearchHistory(keyword: String) {
+    val searchHistory: Flow<List<String>> = observeSearchHistory("home")
+
+    fun observeSearchHistory(scope: String = "home"): Flow<List<String>> {
+        val key = searchHistoryKey(scope)
+        return context.reelDataStore.data.map { prefs ->
+            prefs[key].orEmpty()
+                .split("\u001F")
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+        }
+    }
+
+    suspend fun addSearchHistory(keyword: String, scope: String = "home") {
         val kw = keyword.trim()
         if (kw.isBlank()) return
+        val key = searchHistoryKey(scope)
         context.reelDataStore.edit { prefs ->
-            val existing = prefs[Keys.SEARCH_HISTORY].orEmpty()
+            val existing = prefs[key].orEmpty()
                 .split("\u001F")
                 .map { it.trim() }
                 .filter { it.isNotBlank() && !it.equals(kw, ignoreCase = true) }
             val updated = (listOf(kw) + existing).take(20)
-            prefs[Keys.SEARCH_HISTORY] = updated.joinToString("\u001F")
+            prefs[key] = updated.joinToString("\u001F")
         }
     }
 
-    suspend fun removeSearchHistory(keyword: String) {
+    suspend fun removeSearchHistory(keyword: String, scope: String = "home") {
+        val key = searchHistoryKey(scope)
         context.reelDataStore.edit { prefs ->
-            val updated = prefs[Keys.SEARCH_HISTORY].orEmpty()
+            val updated = prefs[key].orEmpty()
                 .split("\u001F")
                 .map { it.trim() }
                 .filter { it.isNotBlank() && it != keyword }
-            prefs[Keys.SEARCH_HISTORY] = updated.joinToString("\u001F")
+            prefs[key] = updated.joinToString("\u001F")
         }
     }
 
-    suspend fun clearSearchHistory() {
-        context.reelDataStore.edit { it.remove(Keys.SEARCH_HISTORY) }
+    suspend fun clearSearchHistory(scope: String = "home") {
+        val key = searchHistoryKey(scope)
+        context.reelDataStore.edit { it.remove(key) }
     }
 
     val homeSectionPrefs: Flow<List<com.reel.core.model.HomeSectionPref>> = context.reelDataStore.data.map { prefs ->
@@ -136,6 +162,101 @@ class ReelPreferences @Inject constructor(
 
     suspend fun setSpiderWarningAccepted(accepted: Boolean) {
         context.reelDataStore.edit { it[Keys.SPIDER_WARNING_ACCEPTED] = accepted }
+    }
+
+    // --- TV-specific preferences (isolated from phone defaults) ---
+
+    val tvHomeSectionPrefs: Flow<List<com.reel.core.model.HomeSectionPref>> = context.reelDataStore.data.map { prefs ->
+        val raw = prefs[Keys.TV_HOME_SECTION_PREFS].orEmpty()
+        val tvDefaults = com.reel.core.model.HomeSectionDefaults.DEFAULT_SECTIONS.map { def ->
+            if (def.id == "short_drama") def.copy(enabled = false) else def
+        }
+        if (raw.isBlank()) return@map tvDefaults
+        val parsed = raw.split("|").mapNotNull { token ->
+            val parts = token.split(":")
+            val id = parts.getOrNull(0)?.trim().orEmpty()
+            val enabled = parts.getOrNull(1) != "0"
+            val def = tvDefaults.firstOrNull { it.id == id } ?: return@mapNotNull null
+            def.copy(enabled = enabled)
+        }
+        val missing = tvDefaults.filter { def -> parsed.none { it.id == def.id } }
+        parsed + missing
+    }
+
+    suspend fun saveTvHomeSectionPrefs(sections: List<com.reel.core.model.HomeSectionPref>) {
+        val encoded = sections.joinToString("|") { "${it.id}:${if (it.enabled) "1" else "0"}" }
+        context.reelDataStore.edit { it[Keys.TV_HOME_SECTION_PREFS] = encoded }
+    }
+
+    suspend fun resetTvHomeSectionPrefs() {
+        context.reelDataStore.edit { it.remove(Keys.TV_HOME_SECTION_PREFS) }
+    }
+
+    val launchDirectlyToLive: Flow<Boolean> = context.reelDataStore.data.map {
+        it[Keys.TV_LAUNCH_DIRECTLY_TO_LIVE] ?: false
+    }
+
+    suspend fun setLaunchDirectlyToLive(enabled: Boolean) {
+        context.reelDataStore.edit { it[Keys.TV_LAUNCH_DIRECTLY_TO_LIVE] = enabled }
+    }
+
+    val liveChannelUpIsNext: Flow<Boolean> = context.reelDataStore.data.map {
+        it[Keys.TV_LIVE_CHANNEL_UP_IS_NEXT] ?: true
+    }
+
+    suspend fun setLiveChannelUpIsNext(upIsNext: Boolean) {
+        context.reelDataStore.edit { it[Keys.TV_LIVE_CHANNEL_UP_IS_NEXT] = upIsNext }
+    }
+
+    val audioPassthroughEnabled: Flow<Boolean> = context.reelDataStore.data.map {
+        it[Keys.TV_AUDIO_PASSTHROUGH_ENABLED] ?: true
+    }
+
+    suspend fun setAudioPassthroughEnabled(enabled: Boolean) {
+        context.reelDataStore.edit { it[Keys.TV_AUDIO_PASSTHROUGH_ENABLED] = enabled }
+    }
+
+    val voiceEnhanceEnabled: Flow<Boolean> = context.reelDataStore.data.map {
+        it[Keys.TV_VOICE_ENHANCE_ENABLED] ?: false
+    }
+
+    suspend fun setVoiceEnhanceEnabled(enabled: Boolean) {
+        context.reelDataStore.edit { it[Keys.TV_VOICE_ENHANCE_ENABLED] = enabled }
+    }
+
+    val lastLiveChannelUrl: Flow<String?> = context.reelDataStore.data.map {
+        it[Keys.TV_LAST_LIVE_CHANNEL_URL]?.takeIf(String::isNotBlank)
+    }
+
+    suspend fun setLastLiveChannelUrl(url: String) {
+        context.reelDataStore.edit { it[Keys.TV_LAST_LIVE_CHANNEL_URL] = url.trim() }
+    }
+
+    val favoriteLiveChannelUrls: Flow<Set<String>> = context.reelDataStore.data.map {
+        it[Keys.TV_FAVORITE_LIVE_CHANNEL_URLS].orEmpty()
+    }
+
+    suspend fun toggleFavoriteLiveChannel(url: String) {
+        val key = url.trim()
+        if (key.isBlank()) return
+        context.reelDataStore.edit { prefs ->
+            val current = prefs[Keys.TV_FAVORITE_LIVE_CHANNEL_URLS].orEmpty().toMutableSet()
+            if (!current.add(key)) current.remove(key)
+            prefs[Keys.TV_FAVORITE_LIVE_CHANNEL_URLS] = current
+        }
+    }
+
+    val activeLiveSourceId: Flow<String?> = context.reelDataStore.data.map {
+        it[Keys.ACTIVE_LIVE_SOURCE_ID]?.takeIf(String::isNotBlank)
+    }
+
+    suspend fun getActiveLiveSourceId(): String? = activeLiveSourceId.first()
+
+    suspend fun setActiveLiveSourceId(id: String?) {
+        context.reelDataStore.edit { prefs ->
+            if (id.isNullOrBlank()) prefs.remove(Keys.ACTIVE_LIVE_SOURCE_ID)
+            else prefs[Keys.ACTIVE_LIVE_SOURCE_ID] = id.trim()
+        }
     }
 
     companion object {
