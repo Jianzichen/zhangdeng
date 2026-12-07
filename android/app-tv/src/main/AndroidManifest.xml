@@ -17,7 +17,7 @@
         android:name=".ReelTvApplication"
         android:allowBackup="true"
         android:banner="@drawable/tv_banner"
-        android:icon="@drawable/ic_tv_launcher"
+        android:icon="@mipmap/ic_launcher"
         android:label="掌灯 TV"
         android:supportsRtl="true"
         android:theme="@style/Theme.ZhangdengTv"

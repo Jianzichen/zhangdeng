@@ -1,6 +1,7 @@
 package com.reel.tv.ui.detail
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,30 +16,52 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.hilt.navigation.compose.hiltViewModel
 import coil3.compose.AsyncImage
 import com.reel.core.designsystem.theme.ReelColors
 import com.reel.tv.ui.components.TvActionButton
+import com.reel.tv.ui.components.TvFilmPosterImage
 import com.reel.tv.ui.components.TvFocusCard
+import com.reel.tv.ui.components.TvFontFamily
+import com.reel.tv.ui.components.TvMetaPill
 import com.reel.tv.ui.components.TvOverscanPadding
+import com.reel.tv.ui.components.TvSectionTitle
+import com.reel.tv.ui.components.TvSerifFontFamily
+import com.reel.tv.ui.components.rememberTvImageRequest
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
+/**
+ * Infuse-inspired TV Detail screen:
+ * - Full-bleed cinema backdrop + sharp 2:3 poster + frosted metadata pills + 24sp+ body
+ * - Auto-focus on Play button
+ * - 2-step Route Switcher dialog right next to Play
+ * - 1-step Down to crisp horizontal episode strip (with 20-ep chunk tabs) — zero bottom clipping
+ */
 @Composable
 fun TvDetailScreen(
     mediaId: String,
@@ -49,29 +72,87 @@ fun TvDetailScreen(
     LaunchedEffect(mediaId) { viewModel.load(mediaId) }
     val state by viewModel.uiState.collectAsState()
     val media = state.media
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val playButtonFocusRequester = remember { FocusRequester() }
+    var showRoutePicker by remember { mutableStateOf(false) }
+
+    LaunchedEffect(media?.id) {
+        if (media != null) {
+            delay(80L)
+            runCatching { playButtonFocusRequester.requestFocus() }
+        }
+    }
+
+    fun scrollToTop() {
+        scope.launch { listState.animateScrollToItem(0) }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(ReelColors.Ink)
     ) {
-        if (media?.backdropUrl != null || media?.posterUrl != null) {
+        val hdBackdropReq = rememberTvImageRequest(media?.backdropUrl, media?.posterReferer, 1280, 720, upgradeToHd = true)
+        val fallbackPosterBgReq = rememberTvImageRequest(media?.posterUrl, media?.posterReferer, 720, 1080, upgradeToHd = true)
+
+        if (hdBackdropReq != null) {
             AsyncImage(
-                model = media.backdropUrl ?: media.posterUrl,
+                model = hdBackdropReq,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(340.dp)
+                alpha = 0.72f,
+                modifier = Modifier.fillMaxSize()
             )
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(340.dp)
+                    .fillMaxSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            0.0f to ReelColors.Ink.copy(alpha = 0.96f),
+                            0.48f to ReelColors.Ink.copy(alpha = 0.78f),
+                            1.0f to ReelColors.Ink.copy(alpha = 0.32f)
+                        )
+                    )
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            0.0f to ReelColors.Ink.copy(alpha = 0.55f),
-                            0.7f to ReelColors.Ink.copy(alpha = 0.90f),
+                            0.0f to Color(0x4416130F),
+                            0.62f to Color(0xCC16130F),
+                            1.0f to ReelColors.Ink
+                        )
+                    )
+            )
+        } else if (fallbackPosterBgReq != null) {
+            AsyncImage(
+                model = fallbackPosterBgReq,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alpha = 0.56f,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            0.0f to Color(0xAA16130F),
+                            0.42f to Color(0x6616130F),
+                            0.78f to Color(0x2216130F),
+                            1.0f to Color(0x1816130F)
+                        )
+                    )
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to Color(0x3316130F),
+                            0.60f to Color(0xBB16130F),
                             1.0f to ReelColors.Ink
                         )
                     )
@@ -83,7 +164,8 @@ fun TvDetailScreen(
                 Text(
                     text = if (state.loading) "正在加载详情..." else state.statusNote.ifBlank { "未找到影片" },
                     color = ReelColors.Dim,
-                    fontSize = 18.sp
+                    fontFamily = TvFontFamily,
+                    fontSize = 26.sp
                 )
             }
             return@Box
@@ -93,105 +175,130 @@ fun TvDetailScreen(
         val episodes = currentRoute?.episodes.orEmpty()
         val chunks = EpisodeRangeChunker.chunk(episodes.size, pageSize = 20)
         val activeChunk = chunks.getOrNull(state.selectedChunkIndex) ?: (0 until episodes.size)
+        val resumeIdx = state.watchHistory?.episodeIndex?.coerceIn(0, (episodes.size - 1).coerceAtLeast(0)) ?: 0
 
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                horizontal = TvOverscanPadding.Horizontal,
-                vertical = TvOverscanPadding.Vertical
+                start = TvOverscanPadding.Horizontal,
+                end = TvOverscanPadding.Horizontal,
+                top = TvOverscanPadding.Vertical + 10.dp,
+                bottom = TvOverscanPadding.BottomSafe
             ),
-            verticalArrangement = Arrangement.spacedBy(22.dp)
+            verticalArrangement = Arrangement.spacedBy(28.dp)
         ) {
+            // Infuse Hero Metadata Row
             item(key = "header") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(28.dp),
+                    horizontalArrangement = Arrangement.spacedBy(36.dp),
                     verticalAlignment = Alignment.Top
                 ) {
-                    AsyncImage(
-                        model = media.posterUrl ?: media.backdropUrl,
-                        contentDescription = media.title,
-                        contentScale = ContentScale.Crop,
+                    TvFilmPosterImage(
+                        url = media.posterUrl ?: media.backdropUrl,
+                        title = media.title,
+                        referer = media.posterReferer,
+                        targetWidth = 440,
+                        targetHeight = 660,
                         modifier = Modifier
-                            .width(176.dp)
-                            .height(258.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(ReelColors.Ink2)
+                            .width(220.dp)
+                            .height(330.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(1.5.dp, ReelColors.Line, RoundedCornerShape(12.dp))
                     )
 
                     Column(
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         Text(
                             text = media.title,
                             color = ReelColors.Paper,
-                            fontFamily = FontFamily.Serif,
+                            fontFamily = TvSerifFontFamily,
                             fontWeight = FontWeight.Black,
-                            fontSize = 32.sp,
+                            fontSize = 44.sp,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
 
-                        val meta = listOfNotNull(
+                        // Frosted glass metadata pills
+                        val pills = listOfNotNull(
+                            media.externalRatings.douban?.let { "豆瓣 %.1f".format(it) }
+                                ?: media.externalRatings.tmdb?.let { "TMDB %.1f".format(it) },
                             media.year?.toString(),
                             media.region.takeIf(String::isNotBlank),
-                            media.director.takeIf(String::isNotBlank)?.let { "导演：$it" },
                             media.formattedDuration().takeIf(String::isNotBlank),
-                            media.externalRatings.douban?.let { "豆瓣 %.1f".format(it) }
-                                ?: media.externalRatings.tmdb?.let { "TMDB %.1f".format(it) }
-                        ).joinToString(" · ")
-                        if (meta.isNotBlank()) {
-                            Text(text = meta, color = ReelColors.Lamp, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            if (state.routes.isNotEmpty()) "${state.routes.size} 条线路" else null
+                        )
+                        if (pills.isNotEmpty()) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                pills.take(5).forEachIndexed { idx, pill ->
+                                    TvMetaPill(text = pill, highlighted = idx == 0)
+                                }
+                            }
                         }
 
                         if (media.synopsis.isNotBlank()) {
                             Text(
                                 text = media.synopsis,
                                 color = ReelColors.BodyText,
-                                fontSize = 14.5.sp,
-                                lineHeight = 22.sp,
-                                maxLines = 4,
+                                fontFamily = TvFontFamily,
+                                fontSize = 22.sp,
+                                lineHeight = 32.sp,
+                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
 
                         if (media.cast.isNotEmpty()) {
                             Text(
-                                text = "主演：${media.cast.take(6).joinToString(" / ")}",
+                                text = "主演：${media.cast.take(5).joinToString(" · ")}",
                                 color = ReelColors.Dim,
-                                fontSize = 13.5.sp,
+                                fontFamily = TvFontFamily,
+                                fontSize = 20.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
 
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            val resumeIdx = state.watchHistory?.episodeIndex?.coerceIn(0, (episodes.size - 1).coerceAtLeast(0)) ?: 0
+                        Spacer(Modifier.height(4.dp))
+                        // Primary action bar: Play -> 2-step Route Picker -> Follow -> Watched
+                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                             val playLabel = if (state.watchHistory != null) {
-                                "▶ 继续播放 ${state.watchHistory!!.episodeName}".trim()
+                                "▶ 继续 ${state.watchHistory!!.episodeName}".trim()
                             } else {
                                 "▶ 立即播放"
                             }
                             TvActionButton(
                                 text = playLabel,
                                 primary = true,
+                                modifier = Modifier.focusRequester(playButtonFocusRequester),
+                                onFocused = ::scrollToTop,
                                 onClick = {
                                     if (episodes.isNotEmpty()) {
                                         onPlayEpisode(media.id, state.selectedRouteIndex, resumeIdx)
                                     }
                                 }
                             )
+                            if (state.routes.isNotEmpty()) {
+                                val routeName = currentRoute?.siteName?.ifBlank { "线路 ${state.selectedRouteIndex + 1}" } ?: "切换线路"
+                                TvActionButton(
+                                    text = "⇄ $routeName",
+                                    onFocused = ::scrollToTop,
+                                    onClick = { showRoutePicker = true }
+                                )
+                            }
                             TvActionButton(
                                 text = if (state.isInWatchlist) "★ 已追剧" else "☆ 追剧",
+                                onFocused = ::scrollToTop,
                                 onClick = viewModel::toggleWatchlist
                             )
                             TvActionButton(
-                                text = if (state.isWatched) "✓ 已看过" else "标记看过",
+                                text = if (state.isWatched) "✓ 已看过" else "看过",
+                                onFocused = ::scrollToTop,
                                 onClick = viewModel::toggleWatched
                             )
-                            TvActionButton(text = "返回", onClick = onBack)
                         }
                     }
                 }
@@ -199,54 +306,21 @@ fun TvDetailScreen(
 
             if (state.statusNote.isNotBlank()) {
                 item(key = "status") {
-                    Text(text = state.statusNote, color = ReelColors.Dim, fontSize = 15.sp)
+                    Text(text = state.statusNote, color = ReelColors.Lamp, fontFamily = TvFontFamily, fontSize = 22.sp)
                 }
             }
 
-            if (state.routes.isNotEmpty()) {
-                item(key = "routes") {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            text = "播放线路（${state.routes.size} 条）",
-                            color = ReelColors.Paper,
-                            fontFamily = FontFamily.Serif,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 19.sp
-                        )
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            itemsIndexed(state.routes) { idx, route ->
-                                val label = listOf(route.siteName, route.flag)
-                                    .filter(String::isNotBlank)
-                                    .distinct()
-                                    .joinToString(" · ")
-                                    .ifBlank { "线路 ${idx + 1}" }
-                                TvActionButton(
-                                    text = "$label (${route.episodes.size})",
-                                    primary = idx == state.selectedRouteIndex,
-                                    onClick = { viewModel.selectRoute(idx) }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
+            // Single-row crisp horizontal episode strip (1-step down from Play, zero bottom cutoff)
             if (episodes.isNotEmpty()) {
                 item(key = "episodes") {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
-                            Text(
-                                text = "选集（共 ${episodes.size} 集）",
-                                color = ReelColors.Paper,
-                                fontFamily = FontFamily.Serif,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 19.sp
-                            )
+                            TvSectionTitle(title = "选集", subtitle = "共 ${episodes.size} 集")
                             if (chunks.size > 1) {
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     itemsIndexed(chunks) { idx, range ->
                                         TvActionButton(
                                             text = EpisodeRangeChunker.formatLabel(range),
@@ -259,35 +333,80 @@ fun TvDetailScreen(
                         }
 
                         val slice = episodes.slice(activeChunk)
-                        val rows = slice.chunked(6)
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            rows.forEachIndexed { rIdx, rowEps ->
-                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    rowEps.forEachIndexed { cIdx, ep ->
-                                        val globalIdx = activeChunk.first + rIdx * 6 + cIdx
-                                        TvFocusCard(
-                                            onClick = { onPlayEpisode(media.id, state.selectedRouteIndex, globalIdx) },
-                                            modifier = Modifier
-                                                .width(128.dp)
-                                                .height(46.dp),
-                                            focusedScale = 1.06f
-                                        ) { isFocused ->
-                                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                                Text(
-                                                    text = ep.name.ifBlank { "第 ${globalIdx + 1} 集" },
-                                                    color = if (isFocused) ReelColors.Lamp else ReelColors.Paper,
-                                                    fontSize = 14.sp,
-                                                    fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.padding(horizontal = 8.dp)
-                                                )
-                                            }
-                                        }
+                        LazyRow(
+                            contentPadding = PaddingValues(vertical = 12.dp, horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            itemsIndexed(slice) { offset, ep ->
+                                val globalIdx = activeChunk.first + offset
+                                val isResumeEp = state.watchHistory?.episodeIndex == globalIdx
+                                TvFocusCard(
+                                    onClick = { onPlayEpisode(media.id, state.selectedRouteIndex, globalIdx) },
+                                    containerColor = if (isResumeEp) Color(0xFF2E2417) else ReelColors.Ink2,
+                                    focusedScale = 1.08f,
+                                    dimUnfocusedAlpha = 0.88f,
+                                    modifier = Modifier
+                                        .width(186.dp)
+                                        .height(74.dp)
+                                ) { isFocused ->
+                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = (if (isResumeEp) "▶ " else "") + ep.name.ifBlank { "第 ${globalIdx + 1} 集" },
+                                            color = when {
+                                                isFocused -> ReelColors.Lamp
+                                                isResumeEp -> ReelColors.Lamp
+                                                else -> ReelColors.Paper
+                                            },
+                                            fontFamily = TvFontFamily,
+                                            fontSize = 24.sp,
+                                            fontWeight = if (isFocused || isResumeEp) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 14.dp)
+                                        )
                                     }
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2-step Route Picker Dialog (clean vertical list, instant switch)
+    if (showRoutePicker) {
+        Dialog(onDismissRequest = { showRoutePicker = false }) {
+            Column(
+                modifier = Modifier
+                    .width(560.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(ReelColors.Ink2)
+                    .border(2.dp, ReelColors.Lamp.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                    .padding(28.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                TvSectionTitle(title = "选择播放线路", subtitle = "${state.routes.size} 条可用")
+                LazyColumn(
+                    modifier = Modifier.height(360.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(vertical = 8.dp)
+                ) {
+                    itemsIndexed(state.routes) { idx, route ->
+                        val label = listOf(route.siteName, route.flag)
+                            .filter(String::isNotBlank)
+                            .distinct()
+                            .joinToString(" · ")
+                            .ifBlank { "线路 ${idx + 1}" }
+                        TvActionButton(
+                            text = "$label  (${route.episodes.size} 集)",
+                            primary = idx == state.selectedRouteIndex,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                viewModel.selectRoute(idx)
+                                showRoutePicker = false
+                            }
+                        )
                     }
                 }
             }

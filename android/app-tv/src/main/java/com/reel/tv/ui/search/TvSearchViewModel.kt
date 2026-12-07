@@ -20,6 +20,7 @@ data class TvSearchUiState(
     val suggestions: List<String> = emptyList(),
     val history: List<String> = emptyList(),
     val results: List<MediaItem> = emptyList(),
+    val trending: List<MediaItem> = emptyList(),
     val isSearching: Boolean = false,
     val activeKeyword: String = ""
 )
@@ -35,22 +36,23 @@ class TvSearchViewModel @Inject constructor(
     private val activeKeywordFlow = MutableStateFlow("")
     private var searchJob: Job? = null
 
-    private val localTitlesFlow = repo.observeAggregatedLibrary(null, 500)
-        .map { list -> list.map { it.title } }
+    private val localCatalogFlow = repo.observeAggregatedLibrary(null, 500)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val uiState: StateFlow<TvSearchUiState> = combine(
         inputFlow,
-        localTitlesFlow,
+        localCatalogFlow,
         repo.observeSearchHistory("home"),
         resultsFlow,
         combine(searchingFlow, activeKeywordFlow) { s, k -> s to k }
-    ) { input, titles, history, results, (searching, activeKw) ->
+    ) { input, catalog, history, results, (searching, activeKw) ->
+        val titles = catalog.map { it.title }
         TvSearchUiState(
             input = input,
             suggestions = PinyinInitialMatcher.match(input, titles, limit = 8),
             history = history.take(8),
             results = results,
+            trending = catalog.take(12),
             isSearching = searching,
             activeKeyword = activeKw
         )
@@ -94,5 +96,11 @@ class TvSearchViewModel @Inject constructor(
 
     fun cacheMedia(item: MediaItem) {
         repo.cacheMedia(item)
+    }
+
+    fun clearSearchHistory() {
+        viewModelScope.launch {
+            repo.clearSearchHistory("home")
+        }
     }
 }

@@ -10,15 +10,26 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioCapabilities
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import okhttp3.Call
+import okhttp3.Dns
 import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
+import java.net.NetworkInterface
+import java.util.concurrent.TimeUnit
 
 class ReelPlayerController(
     private val context: Context,
@@ -27,6 +38,69 @@ class ReelPlayerController(
     private var _exoPlayer: ExoPlayer? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private var activeAudioOptions: PlayerAudioOptions? = null
+    private var isWarmLivePlayer: Boolean = false
+    private var warmLiveAudioOptions: PlayerAudioOptions? = null
+    private var liveListener: Player.Listener? = null
+    @Volatile private var liveRequestHeaders: Map<String, String> = emptyMap()
+    private val hardwareProfile: TvHardwareProfile by lazy { TvHardwareProfile.detect(context) }
+
+    // Dedicated live-TV OkHttp client: shares ConnectionPool with okHttpClient, skips dead IPv6 DNS on IPv4-only boxes,
+    // and uses a snappy 5s connect timeout so dead relays fail fast.
+    private val fastLiveHttpClient: OkHttpClient by lazy {
+        val hasGlobalIpv6 = detectGlobalIpv6()
+        okHttpClient.newBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> {
+                    val all = Dns.SYSTEM.lookup(hostname)
+                    if (hasGlobalIpv6) return all
+                    val ipv4 = all.filterIsInstance<Inet4Address>()
+                    return if (ipv4.isNotEmpty()) ipv4 else all
+                }
+            })
+            .build()
+    }
+
+    /**
+     * Lightweight background DNS + TCP/TLS pre-warm for adjacent live channels (prev/next).
+     * Must be called from Dispatchers.IO.
+     */
+    fun prewarmLiveUrl(rawUrl: String) {
+        if (rawUrl.isBlank()) return
+        runCatching {
+            val extracted = HeaderExtractor.extract(rawUrl)
+            val req = Request.Builder()
+                .url(extracted.cleanUrl)
+                .head()
+                .header("User-Agent", extracted.headers["User-Agent"] ?: "okhttp/3.15")
+                .build()
+            fastLiveHttpClient.newCall(req).execute().close()
+        }
+    }
+
+    private fun detectGlobalIpv6(): Boolean = runCatching {
+        NetworkInterface.getNetworkInterfaces()?.toList().orEmpty().any { nif ->
+            nif.isUp && !nif.isLoopback && nif.inetAddresses.toList().any { addr ->
+                addr is Inet6Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress && !addr.isSiteLocalAddress
+            }
+        }
+    }.getOrDefault(false)
+
+    @OptIn(UnstableApi::class)
+    private fun createAdaptiveTrackSelector(): DefaultTrackSelector {
+        val profile = hardwareProfile
+        return DefaultTrackSelector(context).apply {
+            parameters = buildUponParameters()
+                .setForceHighestSupportedBitrate(profile.forceHighestSupportedBitrate)
+                .apply {
+                    if (profile.maxVideoHeight < Int.MAX_VALUE) {
+                        setMaxVideoSize(Int.MAX_VALUE, profile.maxVideoHeight)
+                    }
+                }
+                .build()
+        }
+    }
 
     val exoPlayer: ExoPlayer
         get() = _exoPlayer ?: createPlayer(emptyMap(), null).also { _exoPlayer = it }
@@ -51,6 +125,19 @@ class ReelPlayerController(
                 .build()
         }
 
+        // Adaptive TV VOD buffer scaled by device hardware tier (64MB Blu-ray / 32MB Smart TV / 16MB Operator STB)
+        val profile = hardwareProfile
+        val cinemaLoadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ profile.vodMinBufferMs,
+                /* maxBufferMs = */ profile.vodMaxBufferMs,
+                /* bufferForPlaybackMs = */ 1_500,
+                /* bufferForPlaybackAfterRebufferMs = */ 3_000
+            )
+            .setTargetBufferBytes(profile.vodTargetBufferBytes)
+            .setPrioritizeTimeOverSizeThresholds(false)
+            .build()
+
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
@@ -64,22 +151,172 @@ class ReelPlayerController(
             ): AudioSink {
                 val builder = DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(enableFloatOutput)
-                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    // Keep AudioTrack playback params off when HDMI bitstream passthrough is enabled on legacy TV boxes
+                    .setEnableAudioTrackPlaybackParams(if (audioOptions.passthroughEnabled) false else enableAudioTrackPlaybackParams)
                 if (!audioOptions.passthroughEnabled) {
                     builder.setAudioCapabilities(AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
                 }
                 return builder.build()
             }
-        }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+        }
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            .setEnableDecoderFallback(true)
 
         return ExoPlayer.Builder(context, renderersFactory)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setTrackSelector(createAdaptiveTrackSelector())
+            .setLoadControl(cinemaLoadControl)
             .setAudioAttributes(audioAttributes, true)
             .build()
+            .apply {
+                if (profile.enableSeamlessFrameRateSwitch) {
+                    videoChangeFrameRateStrategy = C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
+                }
+            }
     }
 
     fun configureAudioOptions(options: PlayerAudioOptions?) {
         activeAudioOptions = options
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun createWarmLivePlayer(audioOptions: PlayerAudioOptions?): ExoPlayer {
+        val dynamicCallFactory = Call.Factory { req ->
+            val headers = liveRequestHeaders
+            val rb = req.newBuilder()
+            headers.forEach { (k, v) ->
+                if (v.isNotBlank()) rb.header(k, v)
+            }
+            fastLiveHttpClient.newCall(rb.build())
+        }
+        val dataSourceFactory = OkHttpDataSource.Factory(dynamicCallFactory)
+
+        // Adaptive live TV fast-start buffer tuned per device tier
+        val profile = hardwareProfile
+        val fastLiveLoadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ profile.liveMinBufferMs,
+                /* maxBufferMs = */ profile.liveMaxBufferMs,
+                /* bufferForPlaybackMs = */ profile.livePlaybackBufferMs,
+                /* bufferForPlaybackAfterRebufferMs = */ profile.liveRebufferMs
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+
+        val renderersFactory = object : DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink {
+                val builder = DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(if (audioOptions?.passthroughEnabled != false) false else enableAudioTrackPlaybackParams)
+                if (audioOptions?.passthroughEnabled == false) {
+                    builder.setAudioCapabilities(AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
+                }
+                return builder.build()
+            }
+        }
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            .setEnableDecoderFallback(true)
+
+        return ExoPlayer.Builder(context, renderersFactory)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setTrackSelector(createAdaptiveTrackSelector())
+            .setLoadControl(fastLiveLoadControl)
+            .setAudioAttributes(audioAttributes, true)
+            .build()
+            .apply {
+                if (profile.enableSeamlessFrameRateSwitch) {
+                    videoChangeFrameRateStrategy = C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
+                }
+            }
+    }
+
+    /**
+     * Fast live-TV channel switching: reuses the warm ExoPlayer, hardware MediaCodec, Surface,
+     * and OkHttp connection pool instead of tearing down & recreating ExoPlayer on every zap.
+     */
+    @OptIn(UnstableApi::class)
+    fun playLiveFast(
+        request: MediaRequest,
+        onReady: ((firstFrameMs: Long) -> Unit)? = null,
+        onVideoSpecChanged: ((String) -> Unit)? = null,
+        onError: ((PlaybackException) -> Unit)? = null
+    ): ExoPlayer {
+        val audioOptions = activeAudioOptions
+        liveRequestHeaders = request.headers
+
+        val player = if (_exoPlayer != null && isWarmLivePlayer && warmLiveAudioOptions == audioOptions) {
+            _exoPlayer!!
+        } else {
+            releaseLoudnessEnhancer()
+            _exoPlayer?.release()
+            createWarmLivePlayer(audioOptions).also {
+                _exoPlayer = it
+                isWarmLivePlayer = true
+                warmLiveAudioOptions = audioOptions
+            }
+        }
+
+        liveListener?.let { player.removeListener(it) }
+        var retriedAsHls = false
+        var reportedReady = false
+        val startMs = android.os.SystemClock.elapsedRealtime()
+
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY && !reportedReady) {
+                    reportedReady = true
+                    if (audioOptions?.voiceEnhanceEnabled == true && !isCurrentAudioBitstream()) {
+                        setVoiceEnhance(true)
+                    }
+                    val elapsed = (android.os.SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
+                    onReady?.invoke(elapsed)
+                    currentVideoSpecBadge().takeIf(String::isNotBlank)?.let { onVideoSpecChanged?.invoke(it) }
+                }
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.height > 0) {
+                    currentVideoSpecBadge().takeIf(String::isNotBlank)?.let { onVideoSpecChanged?.invoke(it) }
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val isContainerError = error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
+                if (!retriedAsHls && isContainerError) {
+                    retriedAsHls = true
+                    val hlsItem = Media3Item.Builder()
+                        .setUri(request.cleanUrl)
+                        .setMimeType(MimeTypes.APPLICATION_M3U8)
+                        .build()
+                    player.setMediaItem(hlsItem)
+                    player.playWhenReady = true
+                    player.prepare()
+                    return
+                }
+                onError?.invoke(error)
+            }
+        }
+        liveListener = listener
+        player.addListener(listener)
+
+        val itemBuilder = Media3Item.Builder().setUri(request.cleanUrl)
+        if (request.cleanUrl.contains("m3u8", ignoreCase = true)) {
+            itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        }
+        player.setMediaItem(itemBuilder.build(), /* resetPosition = */ true)
+        player.playWhenReady = true
+        player.prepare()
+        return player
     }
 
     @OptIn(UnstableApi::class)
@@ -91,6 +328,9 @@ class ReelPlayerController(
     ): ExoPlayer {
         val audioOptions = activeAudioOptions
         releaseLoudnessEnhancer()
+        liveListener = null
+        isWarmLivePlayer = false
+        warmLiveAudioOptions = null
         _exoPlayer?.release()
         val player = createPlayer(request.headers, audioOptions)
         _exoPlayer = player
@@ -102,7 +342,7 @@ class ReelPlayerController(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY && !reportedReady) {
                     reportedReady = true
-                    if (audioOptions?.voiceEnhanceEnabled == true) {
+                    if (audioOptions?.voiceEnhanceEnabled == true && !isCurrentAudioBitstream()) {
                         setVoiceEnhance(true)
                     }
                     val elapsed = (android.os.SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
@@ -232,6 +472,43 @@ class ReelPlayerController(
         return selected?.codecBadge.orEmpty()
     }
 
+    private fun isCurrentAudioBitstream(): Boolean {
+        val badge = currentAudioBadge().uppercase()
+        return badge.contains("DOLBY") || badge.contains("ATMOS") || badge.contains("DD") ||
+            badge.contains("DTS") || badge.contains("TRUEHD")
+    }
+
+    /**
+     * Real-time hardware decode & stream spec badge for TV HUD (e.g. "4K · HEVC · HDR10 · 24fps · 硬解").
+     */
+    @OptIn(UnstableApi::class)
+    fun currentVideoSpecBadge(): String {
+        val fmt = _exoPlayer?.videoFormat ?: return ""
+        val height = fmt.height
+        val res = when {
+            height >= 2000 -> "4K"
+            height >= 1000 -> "1080P"
+            height >= 700 -> "720P"
+            height > 0 -> "${height}P"
+            else -> null
+        }
+        val codec = when (fmt.sampleMimeType) {
+            MimeTypes.VIDEO_H265 -> "HEVC"
+            MimeTypes.VIDEO_H264 -> "H.264"
+            MimeTypes.VIDEO_VP9 -> "VP9"
+            MimeTypes.VIDEO_AV1 -> "AV1"
+            MimeTypes.VIDEO_MPEG2 -> "MPEG2"
+            else -> null
+        }
+        val hdr = when (fmt.colorInfo?.colorTransfer) {
+            C.COLOR_TRANSFER_ST2084 -> "HDR10"
+            C.COLOR_TRANSFER_HLG -> "HLG"
+            else -> null
+        }
+        val fps = fmt.frameRate.takeIf { it > 1f }?.let { "${kotlin.math.round(it).toInt()}fps" }
+        return listOfNotNull(res, codec, hdr, fps, "硬解").joinToString(" · ")
+    }
+
     private fun releaseLoudnessEnhancer() {
         runCatching { loudnessEnhancer?.release() }
         loudnessEnhancer = null
@@ -239,6 +516,13 @@ class ReelPlayerController(
 
     fun release() {
         releaseLoudnessEnhancer()
+        liveListener = null
+        isWarmLivePlayer = false
+        warmLiveAudioOptions = null
+        runCatching {
+            _exoPlayer?.stop()
+            _exoPlayer?.clearVideoSurface()
+        }
         _exoPlayer?.release()
         _exoPlayer = null
         activeAudioOptions = null
@@ -260,14 +544,23 @@ class ReelPlayerController(
 
         @OptIn(UnstableApi::class)
         fun formatPlaybackError(err: PlaybackException): String {
-            val httpErr = generateSequence(err as Throwable) { it.cause }
-                .filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
+            val causes = generateSequence(err as Throwable) { it.cause }.toList()
+            val httpErr = causes.filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
                 .firstOrNull()
-            return if (httpErr != null) {
+            if (httpErr != null) {
                 val host = httpErr.dataSpec.uri.host.orEmpty()
-                "HTTP ${httpErr.responseCode}${if (host.isNotBlank()) " · $host" else ""}"
-            } else {
-                err.errorCodeName
+                return "HTTP ${httpErr.responseCode}${if (host.isNotBlank()) " · $host" else ""}"
+            }
+            val root = causes.lastOrNull()
+            val msg = root?.message.orEmpty()
+            return when {
+                msg.contains("ENETUNREACH", ignoreCase = true) || msg.contains("Network is unreachable", ignoreCase = true) ->
+                    "网络不可达（可能是 IPv6 源，当前电视无 IPv6）"
+                root is java.net.UnknownHostException -> "域名无法解析（源已失效）"
+                root is java.net.SocketTimeoutException -> "连接超时（源无响应）"
+                root is javax.net.ssl.SSLException -> "HTTPS 握手失败"
+                root is java.net.ConnectException -> "源服务器拒绝连接"
+                else -> err.errorCodeName
             }
         }
     }

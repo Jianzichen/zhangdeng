@@ -5,26 +5,41 @@ import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.delay
 import com.reel.core.database.prefs.ReelPreferences
 import com.reel.core.designsystem.theme.ReelColors
 import com.reel.core.designsystem.theme.ReelTheme
 import com.reel.tv.player.TvVodPlayerActivity
 import com.reel.tv.ui.components.TvDestination
 import com.reel.tv.ui.components.TvNavRail
+import com.reel.tv.ui.components.TvNavRailCollapsedWidth
 import com.reel.tv.ui.detail.TvDetailScreen
 import com.reel.tv.ui.follows.TvFollowsScreen
 import com.reel.tv.ui.home.TvHomeScreen
@@ -43,56 +58,152 @@ class MainTvActivity : ComponentActivity() {
 
     private var activeScreenKeyHandler: ((KeyEvent) -> Boolean)? = null
     private var globalBackHandler: (() -> Boolean)? = null
+    private var recoverFocusHandler: (() -> Boolean)? = null
+    @Volatile private var hasComposeFocus: Boolean = false
 
+    @OptIn(ExperimentalFoundationApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val fastTvBringIntoView = object : BringIntoViewSpec {
+            override val scrollAnimationSpec: AnimationSpec<Float> =
+                tween(durationMillis = 75, easing = LinearOutSlowInEasing)
+
+            // Reserve a safe leading/trailing margin so 1.05x-1.08x scaled focus rings NEVER clip
+            // against LazyRow/LazyColumn viewport edges when scrolling back to the first item.
+            override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+                val safeMargin = (containerSize * 0.045f).coerceIn(28f, 56f)
+                val leading = offset - safeMargin
+                val trailing = offset + size + safeMargin
+                return when {
+                    leading < 0f && trailing <= containerSize -> leading
+                    trailing > containerSize && leading >= 0f -> trailing - containerSize
+                    leading < 0f -> leading
+                    else -> 0f
+                }
+            }
+        }
         setContent {
             ReelTheme {
-                TvAppRoot(
-                    prefs = prefs,
-                    registerScreenKeyHandler = { activeScreenKeyHandler = it },
-                    registerGlobalBackHandler = { globalBackHandler = it },
-                    onExitApp = { finish() }
-                )
+                CompositionLocalProvider(LocalBringIntoViewSpec provides fastTvBringIntoView) {
+                    TvAppRoot(
+                        prefs = prefs,
+                        registerScreenKeyHandler = { activeScreenKeyHandler = it },
+                        registerGlobalBackHandler = { globalBackHandler = it },
+                        registerFocusRecovery = { handler -> recoverFocusHandler = handler },
+                        onRootFocusChanged = { hasComposeFocus = it },
+                        onExitApp = { finish() }
+                    )
+                }
             }
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            window?.decorView?.postDelayed({
+                if (!hasComposeFocus) {
+                    recoverFocusHandler?.invoke()
+                }
+            }, 120L)
         }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (activeScreenKeyHandler?.invoke(event) == true) return true
-        if (event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_BACK) {
-            if (globalBackHandler?.invoke() == true) return true
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            if (!hasComposeFocus && isNavigationKey(event.keyCode)) {
+                if (recoverFocusHandler?.invoke() == true) return true
+            }
+            if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+                if (globalBackHandler?.invoke() == true) return true
+            }
         }
         return super.dispatchKeyEvent(event)
     }
+
+    private fun isNavigationKey(keyCode: Int): Boolean = when (keyCode) {
+        KeyEvent.KEYCODE_DPAD_UP,
+        KeyEvent.KEYCODE_DPAD_DOWN,
+        KeyEvent.KEYCODE_DPAD_LEFT,
+        KeyEvent.KEYCODE_DPAD_RIGHT,
+        KeyEvent.KEYCODE_DPAD_CENTER,
+        KeyEvent.KEYCODE_ENTER,
+        KeyEvent.KEYCODE_MENU,
+        KeyEvent.KEYCODE_BACK -> true
+        else -> false
+    }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun TvAppRoot(
     prefs: ReelPreferences,
     registerScreenKeyHandler: (((KeyEvent) -> Boolean)?) -> Unit,
     registerGlobalBackHandler: (() -> Boolean) -> Unit,
+    registerFocusRecovery: ((() -> Boolean)) -> Unit,
+    onRootFocusChanged: (Boolean) -> Unit,
     onExitApp: () -> Unit
 ) {
     val context = LocalContext.current
     var destination by remember { mutableStateOf(TvDestination.HOME) }
     var detailMediaId by remember { mutableStateOf<String?>(null) }
+    var lastOpenedMediaId by remember { mutableStateOf<String?>(null) }
+    var restoreMediaTick by remember { mutableIntStateOf(0) }
+    var isRailFocused by remember { mutableStateOf(false) }
+    var enterContentTick by remember { mutableIntStateOf(0) }
     var lastBackPressMs by remember { mutableLongStateOf(0L) }
     val railFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
         if (prefs.launchDirectlyToLive.first()) {
             destination = TvDestination.LIVE
+        } else {
+            // Default remote focus directly onto the "首页" menu item on app launch
+            repeat(6) {
+                delay(50L)
+                if (runCatching { railFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
+            }
         }
     }
 
     LaunchedEffect(destination, detailMediaId) {
+        registerFocusRecovery {
+            if (destination == TvDestination.LIVE || detailMediaId != null) {
+                false
+            } else {
+                runCatching { railFocusRequester.requestFocus() }.isSuccess
+            }
+        }
+    }
+
+    fun openDetail(mediaId: String) {
+        lastOpenedMediaId = mediaId
+        detailMediaId = mediaId
+    }
+
+    fun closeDetail() {
+        detailMediaId = null
+        restoreMediaTick += 1
+    }
+
+    // When returning from Detail, immediately anchor focus to the current destination's menu item
+    // so Compose never falls back to the very first rail item ("搜索").
+    LaunchedEffect(restoreMediaTick) {
+        if (restoreMediaTick > 0) {
+            repeat(4) {
+                delay(20L)
+                if (runCatching { railFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
+            }
+        }
+    }
+
+    LaunchedEffect(destination, detailMediaId, isRailFocused) {
         registerGlobalBackHandler {
             if (detailMediaId != null) {
-                detailMediaId = null
+                closeDetail()
                 true
-            } else if (destination != TvDestination.HOME) {
-                destination = TvDestination.HOME
+            } else if (!isRailFocused) {
                 runCatching { railFocusRequester.requestFocus() }
                 true
             } else {
@@ -101,7 +212,6 @@ private fun TvAppRoot(
                     onExitApp()
                 } else {
                     lastBackPressMs = now
-                    runCatching { railFocusRequester.requestFocus() }
                     Toast.makeText(context, "再按一次返回退出掌灯", Toast.LENGTH_SHORT).show()
                 }
                 true
@@ -113,70 +223,109 @@ private fun TvAppRoot(
         modifier = Modifier
             .fillMaxSize()
             .background(ReelColors.Ink)
+            .onFocusChanged { onRootFocusChanged(it.hasFocus) }
     ) {
-        when {
-            detailMediaId != null -> {
+        if (destination == TvDestination.LIVE) {
+            TvLiveScreen(
+                registerKeyHandler = registerScreenKeyHandler,
+                onExitLive = {
+                    destination = TvDestination.HOME
+                    enterContentTick += 1
+                }
+            )
+        } else {
+            // Note: Do NOT use Compose 1.7 Modifier.focusRestorer() around dynamic LazyColumns
+            // (triggers known Compose "Release should only be called once" crash in Settings).
+            // Instead each screen explicitly restores focus to lastOpenedMediaId / firstItemFocusRequester.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .focusProperties { canFocus = (detailMediaId == null) }
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(start = TvNavRailCollapsedWidth)
+                        .focusProperties {
+                            exit = { direction ->
+                                if (direction == FocusDirection.Left) railFocusRequester else FocusRequester.Default
+                            }
+                        }
+                        .focusGroup()
+                ) {
+                    when (destination) {
+                        TvDestination.HOME -> TvHomeScreen(
+                            enterContentTick = enterContentTick,
+                            restoreMediaId = lastOpenedMediaId,
+                            restoreMediaTick = restoreMediaTick,
+                            onOpenDetail = ::openDetail,
+                            onResumePlay = { hist ->
+                                context.startActivity(
+                                    TvVodPlayerActivity.createIntent(
+                                        context,
+                                        hist.mediaId,
+                                        0,
+                                        hist.episodeIndex ?: 0
+                                    )
+                                )
+                            },
+                            onOpenLive = { destination = TvDestination.LIVE }
+                        )
+                        TvDestination.SEARCH -> TvSearchScreen(
+                            enterContentTick = enterContentTick,
+                            onOpenDetail = ::openDetail
+                        )
+                        TvDestination.LIBRARY -> TvLibraryScreen(
+                            enterContentTick = enterContentTick,
+                            onOpenDetail = ::openDetail
+                        )
+                        TvDestination.FOLLOWS -> TvFollowsScreen(
+                            enterContentTick = enterContentTick,
+                            onOpenDetail = ::openDetail,
+                            onResumePlay = { hist ->
+                                context.startActivity(
+                                    TvVodPlayerActivity.createIntent(
+                                        context,
+                                        hist.mediaId,
+                                        0,
+                                        hist.episodeIndex ?: 0
+                                    )
+                                )
+                            }
+                        )
+                        TvDestination.SETTINGS -> TvSettingsScreen(
+                            enterContentTick = enterContentTick
+                        )
+                        TvDestination.LIVE -> Unit
+                    }
+                }
+
+                TvNavRail(
+                    selected = destination,
+                    onSelectAndEnterContent = { target ->
+                        destination = target
+                        if (target != TvDestination.LIVE) {
+                            enterContentTick += 1
+                        }
+                    },
+                    onEnterCurrentContent = {
+                        if (destination != TvDestination.LIVE) {
+                            enterContentTick += 1
+                        }
+                    },
+                    onRailFocusChanged = { isRailFocused = it },
+                    railFocusRequester = railFocusRequester
+                )
+            }
+
+            detailMediaId?.let { id ->
                 TvDetailScreen(
-                    mediaId = detailMediaId!!,
+                    mediaId = id,
                     onPlayEpisode = { mediaId, routeIdx, epIdx ->
                         context.startActivity(TvVodPlayerActivity.createIntent(context, mediaId, routeIdx, epIdx))
                     },
-                    onBack = { detailMediaId = null }
+                    onBack = ::closeDetail
                 )
-            }
-            destination == TvDestination.LIVE -> {
-                TvLiveScreen(
-                    registerKeyHandler = registerScreenKeyHandler,
-                    onExitLive = { destination = TvDestination.HOME }
-                )
-            }
-            else -> {
-                Row(modifier = Modifier.fillMaxSize()) {
-                    TvNavRail(
-                        selected = destination,
-                        onSelect = { destination = it },
-                        railFocusRequester = railFocusRequester
-                    )
-                    Box(modifier = Modifier.weight(1f)) {
-                        when (destination) {
-                            TvDestination.HOME -> TvHomeScreen(
-                                onOpenDetail = { detailMediaId = it },
-                                onResumePlay = { hist ->
-                                    context.startActivity(
-                                        TvVodPlayerActivity.createIntent(
-                                            context,
-                                            hist.mediaId,
-                                            0,
-                                            hist.episodeIndex ?: 0
-                                        )
-                                    )
-                                },
-                                onOpenLive = { destination = TvDestination.LIVE }
-                            )
-                            TvDestination.SEARCH -> TvSearchScreen(
-                                onOpenDetail = { detailMediaId = it }
-                            )
-                            TvDestination.LIBRARY -> TvLibraryScreen(
-                                onOpenDetail = { detailMediaId = it }
-                            )
-                            TvDestination.FOLLOWS -> TvFollowsScreen(
-                                onOpenDetail = { detailMediaId = it },
-                                onResumePlay = { hist ->
-                                    context.startActivity(
-                                        TvVodPlayerActivity.createIntent(
-                                            context,
-                                            hist.mediaId,
-                                            0,
-                                            hist.episodeIndex ?: 0
-                                        )
-                                    )
-                                }
-                            )
-                            TvDestination.SETTINGS -> TvSettingsScreen()
-                            TvDestination.LIVE -> Unit
-                        }
-                    }
-                }
             }
         }
     }

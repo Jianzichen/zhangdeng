@@ -13,51 +13,68 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import kotlinx.coroutines.delay
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.reel.core.designsystem.theme.ReelColors
 import com.reel.tv.ui.components.TvActionButton
+import com.reel.tv.ui.components.TvFontFamily
 import com.reel.tv.ui.components.TvOverscanPadding
+import com.reel.tv.ui.components.TvSectionTitle
 import com.reel.tv.ui.home.TvPosterCard
 
+/**
+ * Infuse-style uniform 5-column 2:3 poster wall + clean Chinese channel filter strip (zero promo banners).
+ */
 @Composable
 fun TvLibraryScreen(
+    enterContentTick: Int = 0,
     onOpenDetail: (String) -> Unit,
     viewModel: TvLibraryViewModel = hiltViewModel()
 ) {
     val selected by viewModel.selectedCategory.collectAsState()
     val items by viewModel.items.collectAsState()
+    val firstItemFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(enterContentTick) {
+        if (enterContentTick > 0) {
+            repeat(5) {
+                delay(45L)
+                if (runCatching { firstItemFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(ReelColors.Ink)
             .padding(
-                start = 24.dp,
+                start = 28.dp,
                 end = TvOverscanPadding.Horizontal,
                 top = TvOverscanPadding.Vertical
             ),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        Text(
-            text = "片库",
-            color = ReelColors.Paper,
-            fontFamily = FontFamily.Serif,
-            fontWeight = FontWeight.Bold,
-            fontSize = 26.sp
-        )
+        TvSectionTitle(title = "片库", subtitle = "${items.size} 部")
 
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(vertical = 6.dp, horizontal = 4.dp)
+        ) {
             items(viewModel.categories) { cat ->
                 TvActionButton(
                     text = cat,
                     primary = cat == selected,
+                    modifier = if (cat == viewModel.categories.first()) Modifier.focusRequester(firstItemFocusRequester) else Modifier,
                     onClick = { viewModel.selectCategory(cat) }
                 )
             }
@@ -65,17 +82,18 @@ fun TvLibraryScreen(
 
         if (items.isEmpty()) {
             Text(
-                text = "当前分类暂无影片，请先在首页或设置中扫码导入影视源",
+                text = "当前分类暂无影片，请先扫码导入影视源",
                 color = ReelColors.Dim,
-                fontSize = 15.sp,
-                modifier = Modifier.padding(top = 24.dp)
+                fontFamily = TvFontFamily,
+                fontSize = 24.sp,
+                modifier = Modifier.padding(top = 28.dp)
             )
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 154.dp),
-                contentPadding = PaddingValues(top = 8.dp, bottom = 36.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
+                columns = GridCells.Fixed(5),
+                contentPadding = PaddingValues(top = 14.dp, bottom = TvOverscanPadding.BottomSafe, start = 12.dp, end = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                verticalArrangement = Arrangement.spacedBy(26.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
                 items(items, key = { it.id }) { media ->

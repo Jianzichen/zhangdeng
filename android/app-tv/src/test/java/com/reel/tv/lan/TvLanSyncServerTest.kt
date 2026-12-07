@@ -1,8 +1,10 @@
 package com.reel.tv.lan
 
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -40,32 +42,34 @@ class TvLanSyncServerTest {
 
     @Test
     fun postVodLiveAndSearch_emitEvents() = runBlocking {
-        val vodDeferred = async { server.events.first() }
-        val r1 = client.newCall(
-            Request.Builder().url("$baseUrl/api/vod")
-                .post("""{"url":"https://example.com/tvbox.json"}""".toRequestBody(jsonType))
-                .build()
-        ).execute()
-        assertEquals(200, r1.code)
-        assertEquals(LanPushEvent.VodSourceUrl("https://example.com/tvbox.json"), vodDeferred.await())
+        withTimeout(5_000L) {
+            val vodDeferred = async(start = CoroutineStart.UNDISPATCHED) { server.events.first() }
+            val r1 = client.newCall(
+                Request.Builder().url("$baseUrl/api/vod")
+                    .post("""{"url":"https://example.com/tvbox.json"}""".toRequestBody(jsonType))
+                    .build()
+            ).execute()
+            assertEquals(200, r1.code)
+            assertEquals(LanPushEvent.VodSourceUrl("https://example.com/tvbox.json"), vodDeferred.await())
 
-        val liveDeferred = async { server.events.first() }
-        val r2 = client.newCall(
-            Request.Builder().url("$baseUrl/api/live")
-                .post("""{"name":"央视","url":"https://example.com/live.m3u","epgUrl":""}""".toRequestBody(jsonType))
-                .build()
-        ).execute()
-        assertEquals(200, r2.code)
-        assertEquals(LanPushEvent.LiveSourceUrl("央视", "https://example.com/live.m3u", ""), liveDeferred.await())
+            val liveDeferred = async(start = CoroutineStart.UNDISPATCHED) { server.events.first() }
+            val r2 = client.newCall(
+                Request.Builder().url("$baseUrl/api/live")
+                    .post("""{"name":"央视","url":"https://example.com/live.m3u","epgUrl":""}""".toRequestBody(jsonType))
+                    .build()
+            ).execute()
+            assertEquals(200, r2.code)
+            assertEquals(LanPushEvent.LiveSourceUrl("央视", "https://example.com/live.m3u", ""), liveDeferred.await())
 
-        val searchDeferred = async { server.events.first() }
-        val r3 = client.newCall(
-            Request.Builder().url("$baseUrl/api/search")
-                .post("""{"keyword":"庆余年"}""".toRequestBody(jsonType))
-                .build()
-        ).execute()
-        assertEquals(200, r3.code)
-        assertEquals(LanPushEvent.SearchQuery("庆余年"), searchDeferred.await())
+            val searchDeferred = async(start = CoroutineStart.UNDISPATCHED) { server.events.first() }
+            val r3 = client.newCall(
+                Request.Builder().url("$baseUrl/api/search")
+                    .post("""{"keyword":"庆余年"}""".toRequestBody(jsonType))
+                    .build()
+            ).execute()
+            assertEquals(200, r3.code)
+            assertEquals(LanPushEvent.SearchQuery("庆余年"), searchDeferred.await())
+        }
     }
 
     @Test

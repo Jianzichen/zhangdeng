@@ -58,6 +58,10 @@ class TvHomeViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val lanStatus = MutableStateFlow("")
+    private val refreshingFlow = MutableStateFlow(false)
+    private val importSuccessCounter = MutableStateFlow(0)
+    val importCompletedTick: StateFlow<Int> = importSuccessCounter
+    val isRefreshing: StateFlow<Boolean> = refreshingFlow
 
     val uiState: StateFlow<TvHomeUiState> = combine(
         repo.observeHomeSections(),
@@ -89,6 +93,23 @@ class TvHomeViewModel @Inject constructor(
         repo.cacheMedia(item)
     }
 
+    fun removeContinueWatching(mediaId: String) {
+        viewModelScope.launch {
+            repo.removeContinueWatching(mediaId)
+        }
+    }
+
+    fun manualRefresh() {
+        viewModelScope.launch {
+            refreshingFlow.value = true
+            lanStatus.value = "正在刷新首页片源与推荐..."
+            repo.launchHomeRefreshInBackground(BuildConfig.TMDB_API_KEY, forceRestart = true)
+            kotlinx.coroutines.delay(1_500L)
+            refreshingFlow.value = false
+            lanStatus.value = ""
+        }
+    }
+
     fun handleLanEvent(event: LanPushEvent) {
         viewModelScope.launch {
             runCatching {
@@ -98,20 +119,26 @@ class TvHomeViewModel @Inject constructor(
                         repo.importConfigFromUrl(event.url)
                         repo.launchHomeRefreshInBackground(BuildConfig.TMDB_API_KEY, forceRestart = true)
                         lanStatus.value = "影视源导入成功，正在刷新首页"
+                        importSuccessCounter.value += 1
                     }
                     is LanPushEvent.VodSourceJson -> {
                         lanStatus.value = "正在导入本地 JSON..."
                         repo.importConfigFromJson(event.json, "lan://push", event.name)
                         repo.launchHomeRefreshInBackground(BuildConfig.TMDB_API_KEY, forceRestart = true)
-                        lanStatus.value = "JSON 配置导入成功"
+                        lanStatus.value = "JSON 配置导入成功，正在刷新首页"
+                        importSuccessCounter.value += 1
                     }
                     is LanPushEvent.LiveSourceUrl -> {
-                        repo.importLiveSourceUrl(event.name, event.url, event.epgUrl)
-                        lanStatus.value = "直播源「${event.name}」导入成功"
+                        lanStatus.value = "正在校验并获取直播源..."
+                        val (_, count) = repo.importLiveSourceUrl(event.name, event.url, event.epgUrl)
+                        lanStatus.value = "直播源「${event.name}」导入成功（共 $count 个频道）"
+                        importSuccessCounter.value += 1
                     }
                     is LanPushEvent.LiveSourceContent -> {
-                        repo.importLiveSourceContent(event.name, event.content, event.epgUrl)
-                        lanStatus.value = "本地直播列表「${event.name}」导入成功"
+                        lanStatus.value = "正在解析本地直播列表..."
+                        val (_, count) = repo.importLiveSourceContent(event.name, event.content, event.epgUrl)
+                        lanStatus.value = "本地直播列表「${event.name}」导入成功（共 $count 个频道）"
+                        importSuccessCounter.value += 1
                     }
                     is LanPushEvent.SearchQuery -> {
                         lanStatus.value = "已收到搜片词：${event.keyword}"

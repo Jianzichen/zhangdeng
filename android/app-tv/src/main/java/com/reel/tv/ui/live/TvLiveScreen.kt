@@ -41,6 +41,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
 import com.reel.core.designsystem.theme.ReelColors
+import com.reel.core.player.HeaderExtractor
 import com.reel.core.player.MediaRequest
 import com.reel.core.player.PlayerAudioOptions
 import com.reel.core.player.ReelPlayerController
@@ -66,31 +67,68 @@ fun TvLiveScreen(
     var selectedGroup by remember { mutableStateOf("全部频道") }
     var digitBuffer by remember { mutableStateOf("") }
     var bannerText by remember { mutableStateOf("") }
+    var lastZapMs by remember { mutableStateOf(0L) }
 
     val currentChannel = state.channels.getOrNull(state.currentIndex)
     val currentStreamUrl = currentChannel?.streams?.getOrNull(state.currentStreamIndex)
 
-    // Play current live channel whenever index or backup stream changes
+    // Always reload channels when entering Live screen so newly imported/selected live sources take effect immediately
+    LaunchedEffect(Unit) {
+        viewModel.reloadChannels()
+    }
+
+    // Fast live channel zapping:
+    // - Deliberate single press starts immediately at 0ms (zero artificial delay!)
+    // - Rapid-fire pressing (<350ms apart) debounces 130ms to skip intermediate channels
+    // - After current channel starts, pre-warms DNS/TCP for prev & next channel in background
     LaunchedEffect(currentStreamUrl, state.passthroughEnabled, state.voiceEnhanceEnabled) {
         val url = currentStreamUrl ?: return@LaunchedEffect
         val ch = currentChannel ?: return@LaunchedEffect
-        bannerText = "${ch.number}. ${ch.name}"
+        val now = android.os.SystemClock.elapsedRealtime()
+        val isRapidZap = lastZapMs > 0L && (now - lastZapMs) < 350L
+        lastZapMs = now
+        bannerText = "${ch.number}. ${ch.name}  ·  正在切台..."
+        if (isRapidZap) {
+            delay(130L)
+        }
         controller.configureAudioOptions(
             PlayerAudioOptions(
                 passthroughEnabled = state.passthroughEnabled,
                 voiceEnhanceEnabled = state.voiceEnhanceEnabled
             )
         )
-        val exo = controller.play(
-            request = MediaRequest(cleanUrl = url, headers = emptyMap()),
-            onReady = {},
-            onError = {
-                if (!viewModel.nextBackupStream()) {
-                    bannerText = "${ch.name} 暂时无法播放，按左键切换其他台"
+        val extracted = HeaderExtractor.extract(url)
+        val headers = if (extracted.headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+            extracted.headers + ("User-Agent" to "okhttp/3.15")
+        } else {
+            extracted.headers
+        }
+        val exo = controller.playLiveFast(
+            request = MediaRequest(cleanUrl = extracted.cleanUrl, headers = headers),
+            onVideoSpecChanged = { spec ->
+                bannerText = "${ch.number}. ${ch.name}  ·  $spec"
+            },
+            onError = { err ->
+                if (!viewModel.tryNextBackupStreamOnError()) {
+                    bannerText = "${ch.name} 无法播放（${ReelPlayerController.formatPlaybackError(err)}），按左键换台"
                 }
             }
         )
-        playerViewRef?.player = exo
+        if (playerViewRef?.player !== exo) {
+            playerViewRef?.player = exo
+        }
+
+        // Background pre-warm next & previous channels' DNS/TCP connection after 700ms
+        delay(700L)
+        val total = state.channels.size
+        if (total > 1) {
+            val nextUrl = state.channels[(state.currentIndex + 1) % total].streams.firstOrNull()
+            val prevUrl = state.channels[(state.currentIndex - 1 + total) % total].streams.firstOrNull()
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                if (!nextUrl.isNullOrBlank()) controller.prewarmLiveUrl(nextUrl)
+                if (!prevUrl.isNullOrBlank() && prevUrl != nextUrl) controller.prewarmLiveUrl(prevUrl)
+            }
+        }
     }
 
     // 1.5s debounce for 0-9 numeric remote channel jump
@@ -168,12 +206,22 @@ fun TvLiveScreen(
     DisposableEffect(Unit) {
         onDispose {
             registerKeyHandler(null)
+            playerViewRef?.player = null
             controller.release()
         }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        if (state.channels.isEmpty()) {
+        if (state.loading && state.channels.isEmpty()) {
+            // Silent clean loading state — never flash empty-source buttons while live channels are loading
+            Text(
+                text = "正在进入直播…",
+                color = ReelColors.Dim,
+                fontFamily = FontFamily.Serif,
+                fontSize = 24.sp,
+                modifier = Modifier.align(Alignment.Center)
+            )
+        } else if (state.channels.isEmpty()) {
             Column(
                 modifier = Modifier.align(Alignment.Center).padding(TvOverscanPadding.Content),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -195,6 +243,7 @@ fun TvLiveScreen(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
                         useController = false
+                        setKeepContentOnPlayerReset(true)
                         playerViewRef = this
                     }
                 },
@@ -235,20 +284,35 @@ fun TvLiveScreen(
                     Text(
                         text = bannerText,
                         color = ReelColors.Paper,
-                        fontFamily = FontFamily.Serif,
+                        fontFamily = com.reel.tv.ui.components.TvSerifFontFamily,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 26.sp
+                        fontSize = 36.sp
                     )
                     if (epg?.current != null) {
-                        Text("正在播出：${epg.current!!.title}", color = ReelColors.Lamp, fontSize = 15.sp)
+                        Text("正在播出：${epg.current!!.title}", color = ReelColors.Lamp, fontSize = 22.sp, fontWeight = FontWeight.Medium)
+                        val prog = epg.current!!.progressAt(System.currentTimeMillis())
+                        Box(
+                            modifier = Modifier
+                                .width(420.dp)
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(ReelColors.Line)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(prog.coerceIn(0.02f, 1f))
+                                    .height(5.dp)
+                                    .background(ReelColors.Lamp)
+                            )
+                        }
                     }
                     if (epg?.next != null) {
-                        Text("即将播出：${epg.next!!.title}", color = ReelColors.Dim, fontSize = 14.sp)
+                        Text("即将播出：${epg.next!!.title}", color = ReelColors.Dim, fontSize = 20.sp)
                     }
                     Text(
                         text = "上下键换台 · 确定/左键选台 · 右键切备用源 · 数字键直达",
                         color = ReelColors.Faint,
-                        fontSize = 12.sp
+                        fontSize = 16.sp
                     )
                 }
             }
@@ -257,7 +321,14 @@ fun TvLiveScreen(
             if (showDrawer) {
                 val groups = remember(state.channels, state.favoriteUrls) {
                     val rawGroups = state.channels.map { it.group.ifBlank { "未分组" } }.distinct()
-                    listOf("常用收藏", "全部频道") + rawGroups
+                    val prioritized = rawGroups.sortedBy { g ->
+                        when {
+                            g.contains("央视") || g.contains("CCTV", ignoreCase = true) -> 0
+                            g.contains("卫视") -> 1
+                            else -> 2
+                        }
+                    }
+                    listOf("常用收藏", "全部频道") + prioritized
                 }
                 val filteredChannels = remember(state.channels, state.favoriteUrls, selectedGroup) {
                     when (selectedGroup) {

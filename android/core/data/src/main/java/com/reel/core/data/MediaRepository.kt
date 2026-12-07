@@ -1832,18 +1832,30 @@ class MediaRepository @Inject constructor(
 
     fun observeActiveLiveSourceId(): Flow<String?> = prefs.activeLiveSourceId
 
+    data class LiveChannelsLoadResult(
+        val channels: List<LiveChannel>,
+        val epg: Map<String, ChannelEpg>,
+        val errorMessage: String = ""
+    )
+
     suspend fun importLiveSourceUrl(
         name: String,
         url: String,
         epgUrl: String = ""
-    ): LiveSourceEntity = withContext(Dispatchers.IO) {
+    ): Pair<LiveSourceEntity, Int> = withContext(Dispatchers.IO) {
         val cleanUrl = url.trim()
         require(cleanUrl.startsWith("http://") || cleanUrl.startsWith("https://")) {
             "直播源地址必须以 http:// 或 https:// 开头"
         }
+        val (raw, channels) = fetchAndParseLiveUrl(cleanUrl).getOrElse { err ->
+            throw IllegalArgumentException(err.message ?: "无法获取该直播源")
+        }
+        val id = "live_" + UUID.randomUUID().toString().take(8)
+        val cacheDir = File(appContext.filesDir, "live_sources").apply { mkdirs() }
+        runCatching { File(cacheDir, "$id.cache").writeText(raw, Charsets.UTF_8) }
         val entity = LiveSourceEntity(
-            id = "live_" + UUID.randomUUID().toString().take(8),
-            name = name.trim().ifBlank { cleanUrl.substringAfterLast('/').ifBlank { "自定义直播源" } },
+            id = id,
+            name = name.trim().ifBlank { cleanUrl.substringAfterLast('/').substringBefore('?').ifBlank { "自定义直播源" } },
             urlOrFilePath = cleanUrl,
             epgUrl = epgUrl.trim(),
             isLocalFile = false,
@@ -1851,15 +1863,17 @@ class MediaRepository @Inject constructor(
         )
         liveSourceDao.upsert(entity)
         prefs.setActiveLiveSourceId(entity.id)
-        entity
+        entity to channels.size
     }
 
     suspend fun importLiveSourceContent(
         name: String,
         rawContent: String,
         epgUrl: String = ""
-    ): LiveSourceEntity = withContext(Dispatchers.IO) {
+    ): Pair<LiveSourceEntity, Int> = withContext(Dispatchers.IO) {
         require(rawContent.isNotBlank()) { "直播源内容不能为空" }
+        val channels = LivePlaylistParser.parse(rawContent)
+        require(channels.isNotEmpty()) { "未解析出有效直播频道，请确认文件为 M3U / TXT / JSON 直播列表格式" }
         val id = "live_" + UUID.randomUUID().toString().take(8)
         val dir = File(appContext.filesDir, "live_sources").apply { mkdirs() }
         val target = File(dir, "$id.m3u")
@@ -1874,7 +1888,7 @@ class MediaRepository @Inject constructor(
         )
         liveSourceDao.upsert(entity)
         prefs.setActiveLiveSourceId(entity.id)
-        entity
+        entity to channels.size
     }
 
     suspend fun selectLiveSource(id: String?) {
@@ -1886,45 +1900,147 @@ class MediaRepository @Inject constructor(
         if (existing?.isLocalFile == true) {
             runCatching { File(existing.urlOrFilePath).delete() }
         }
+        runCatching { File(File(appContext.filesDir, "live_sources"), "$id.cache").delete() }
         liveSourceDao.deleteById(id)
         if (prefs.getActiveLiveSourceId() == id) {
             prefs.setActiveLiveSourceId(null)
         }
     }
 
-    suspend fun loadLiveChannels(): Pair<List<LiveChannel>, Map<String, ChannelEpg>> = withContext(Dispatchers.IO) {
+    suspend fun loadLiveChannels(): Pair<List<LiveChannel>, Map<String, ChannelEpg>> {
+        val res = loadLiveChannelsDetailed()
+        return res.channels to res.epg
+    }
+
+    suspend fun loadLiveChannelsDetailed(): LiveChannelsLoadResult = withContext(Dispatchers.IO) {
         val activeId = prefs.getActiveLiveSourceId()
         if (!activeId.isNullOrBlank()) {
             val standalone = liveSourceDao.getById(activeId)
             if (standalone != null) {
-                val raw = if (standalone.isLocalFile) {
+                if (standalone.isLocalFile) {
                     val file = File(standalone.urlOrFilePath)
-                    if (file.exists()) runCatching { file.readText(Charsets.UTF_8) }.getOrNull() else null
+                    if (file.exists()) {
+                        val raw = runCatching { decodeSmartText(file.readBytes()) }.getOrNull().orEmpty()
+                        val channels = LivePlaylistParser.parse(raw)
+                        if (channels.isNotEmpty()) {
+                            return@withContext LiveChannelsLoadResult(channels, fetchEpg(standalone.epgUrl))
+                        }
+                        return@withContext LiveChannelsLoadResult(emptyList(), emptyMap(), "本地直播源「${standalone.name}」未解析出有效频道")
+                    }
+                    prefs.setActiveLiveSourceId(null)
                 } else {
-                    runCatching {
-                        okHttpClient.newCall(Request.Builder().url(standalone.urlOrFilePath).build())
-                            .execute().use { it.body?.string().orEmpty() }
-                    }.getOrNull()
+                    val fetched = fetchAndParseLiveUrl(standalone.urlOrFilePath)
+                    if (fetched.isSuccess) {
+                        val (raw, channels) = fetched.getOrThrow()
+                        val cacheDir = File(appContext.filesDir, "live_sources").apply { mkdirs() }
+                        runCatching { File(cacheDir, "${standalone.id}.cache").writeText(raw, Charsets.UTF_8) }
+                        return@withContext LiveChannelsLoadResult(channels, fetchEpg(standalone.epgUrl))
+                    }
+                    // Remote temporarily unreachable -> fall back to local cache from import time
+                    val cacheFile = File(File(appContext.filesDir, "live_sources"), "${standalone.id}.cache")
+                    if (cacheFile.exists()) {
+                        val cachedRaw = runCatching { cacheFile.readText(Charsets.UTF_8) }.getOrNull().orEmpty()
+                        val cachedChannels = LivePlaylistParser.parse(cachedRaw)
+                        if (cachedChannels.isNotEmpty()) {
+                            return@withContext LiveChannelsLoadResult(cachedChannels, fetchEpg(standalone.epgUrl))
+                        }
+                    }
+                    val reason = fetched.exceptionOrNull()?.message ?: "网络连接失败"
+                    return@withContext LiveChannelsLoadResult(emptyList(), emptyMap(), "直播源「${standalone.name}」获取失败：$reason")
                 }
-                if (!raw.isNullOrBlank()) {
-                    val channels = LivePlaylistParser.parse(raw)
-                    val epg = fetchEpg(standalone.epgUrl)
-                    return@withContext channels to epg
-                }
-            }
-            // Standalone live source missing/unreadable: clear active selection and fall back to TVBox lives
-            if (standalone == null || (standalone.isLocalFile && !File(standalone.urlOrFilePath).exists())) {
+            } else {
                 prefs.setActiveLiveSourceId(null)
             }
         }
 
-        val liveCfg = getActiveConfig()?.lives?.firstOrNull() ?: return@withContext emptyList<LiveChannel>() to emptyMap()
-        val raw = runCatching {
-            okHttpClient.newCall(Request.Builder().url(liveCfg.url).build()).execute().use { it.body?.string().orEmpty() }
-        }.getOrDefault("")
+        val liveCfg = getActiveConfig()?.lives?.firstOrNull()
+            ?: return@withContext LiveChannelsLoadResult(emptyList(), emptyMap(), "尚未导入直播源，手机扫码即可一键添加央视/卫视列表")
+        val fetched = fetchAndParseLiveUrl(liveCfg.url)
+        if (fetched.isSuccess) {
+            val (_, channels) = fetched.getOrThrow()
+            return@withContext LiveChannelsLoadResult(channels, fetchEpg(liveCfg.epgUrl))
+        }
+        val reason = fetched.exceptionOrNull()?.message ?: "网络连接失败"
+        LiveChannelsLoadResult(emptyList(), emptyMap(), "影视源附带直播获取失败：$reason")
+    }
+
+    private fun fetchAndParseLiveUrl(url: String, depth: Int = 0): Result<Pair<String, List<LiveChannel>>> {
+        val textRes = fetchLiveText(url)
+        val raw = textRes.getOrElse { return Result.failure(it) }
         val channels = LivePlaylistParser.parse(raw)
-        val epg = fetchEpg(liveCfg.epgUrl)
-        channels to epg
+        if (channels.isNotEmpty()) return Result.success(raw to channels)
+        if (depth == 0) {
+            val nested = LivePlaylistParser.extractNestedLiveUrls(raw)
+                .firstOrNull { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
+            if (!nested.isNullOrBlank() && nested != url) {
+                return fetchAndParseLiveUrl(nested, depth = 1)
+            }
+        }
+        return Result.failure(IllegalArgumentException("已连接到地址，但未解析出有效频道（请确认链接返回 M3U / TXT / JSON 直播列表）"))
+    }
+
+    private fun fetchLiveText(url: String): Result<String> {
+        val candidateUrls = buildLiveCandidateUrls(url)
+        val userAgents = listOf(
+            "okhttp/3.15",
+            "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36"
+        )
+        var lastError = "网络连接失败"
+        for (targetUrl in candidateUrls) {
+            for (ua in userAgents) {
+                val attempt = runCatching {
+                    val req = Request.Builder()
+                        .url(targetUrl)
+                        .header("User-Agent", ua)
+                        .header("Accept", "*/*")
+                        .build()
+                    okHttpClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            error("HTTP ${resp.code}")
+                        }
+                        val bytes = resp.body?.bytes() ?: ByteArray(0)
+                        if (bytes.isEmpty()) error("服务器返回空内容")
+                        decodeSmartText(bytes)
+                    }
+                }
+                if (attempt.isSuccess) return attempt
+                lastError = attempt.exceptionOrNull()?.message ?: "网络请求异常"
+                if (!lastError.contains("HTTP 403") && !lastError.contains("HTTP 406")) break
+            }
+        }
+        val friendly = if (lastError.contains("Connection reset", ignoreCase = true) ||
+            lastError.contains("SSL handshake", ignoreCase = true)
+        ) {
+            "SSL 连接被重置（该域名在电视网络下受限或仅支持 TLS 1.3，可改用手机下载 .m3u/.txt 后通过扫码「上传本地列表」推送）"
+        } else {
+            lastError
+        }
+        return Result.failure(IllegalStateException(friendly))
+    }
+
+    private fun buildLiveCandidateUrls(url: String): List<String> {
+        val lower = url.lowercase()
+        val isGithub = lower.contains("://raw.githubusercontent.com/") ||
+            lower.contains("://github.com/") ||
+            lower.contains("://gist.githubusercontent.com/")
+        if (!isGithub) return listOf(url)
+        return listOf(
+            url,
+            "https://ghfast.top/$url",
+            "https://gh-proxy.com/$url"
+        )
+    }
+
+    private fun decodeSmartText(bytes: ByteArray): String {
+        val decoder = Charsets.UTF_8.newDecoder()
+            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+        return runCatching {
+            decoder.decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+        }.getOrElse {
+            runCatching { String(bytes, java.nio.charset.Charset.forName("GB18030")) }
+                .getOrElse { String(bytes, Charsets.UTF_8) }
+        }
     }
 
     private fun fetchEpg(epgUrl: String): Map<String, ChannelEpg> {

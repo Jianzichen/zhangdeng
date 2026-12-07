@@ -47,8 +47,16 @@ class TvLiveViewModel @Inject constructor(
     fun reloadChannels() {
         viewModelScope.launch {
             _uiState.update { it.copy(loading = true, statusText = "正在加载直播频道...") }
-            val (channels, epg) = runCatching { repo.loadLiveChannels() }
-                .getOrDefault(emptyList<LiveChannel>() to emptyMap())
+            val result = runCatching { repo.loadLiveChannelsDetailed() }
+                .getOrElse { err ->
+                    MediaRepository.LiveChannelsLoadResult(
+                        emptyList(),
+                        emptyMap(),
+                        "加载直播源失败：${err.message ?: "网络异常"}"
+                    )
+                }
+            val channels = result.channels
+            val epg = result.epg
             val favs = prefs.favoriteLiveChannelUrls.first()
             val lastUrl = prefs.lastLiveChannelUrl.first()
             val upIsNext = prefs.liveChannelUpIsNext.first()
@@ -69,7 +77,7 @@ class TvLiveViewModel @Inject constructor(
                 upIsNext = upIsNext,
                 passthroughEnabled = passthrough,
                 voiceEnhanceEnabled = voice,
-                statusText = if (channels.isEmpty()) "尚未导入直播源，手机扫码即可一键添加央视/卫视列表" else ""
+                statusText = if (channels.isEmpty()) result.errorMessage.ifBlank { "尚未导入直播源，手机扫码即可一键添加央视/卫视列表" } else ""
             )
         }
     }
@@ -93,6 +101,20 @@ class TvLiveViewModel @Inject constructor(
     fun jumpByNumber(number: Int): Boolean {
         val idx = LiveChannelNavigator.jumpByChannelNumber(number, _uiState.value.channels.size) ?: return false
         selectChannel(idx)
+        return true
+    }
+
+    fun tryNextBackupStreamOnError(): Boolean {
+        val st = _uiState.value
+        val ch = st.channels.getOrNull(st.currentIndex) ?: return false
+        val nextStream = st.currentStreamIndex + 1
+        if (nextStream >= ch.streams.size) return false
+        _uiState.update {
+            it.copy(
+                currentStreamIndex = nextStream,
+                statusText = "${ch.name} · 自动切换备用源 ${nextStream + 1}/${ch.streams.size}"
+            )
+        }
         return true
     }
 
@@ -124,15 +146,21 @@ class TvLiveViewModel @Inject constructor(
             runCatching {
                 when (event) {
                     is LanPushEvent.LiveSourceUrl -> {
-                        repo.importLiveSourceUrl(event.name, event.url, event.epgUrl)
+                        _uiState.update { it.copy(statusText = "正在校验并导入直播源...") }
+                        val (_, count) = repo.importLiveSourceUrl(event.name, event.url, event.epgUrl)
+                        _uiState.update { it.copy(statusText = "导入成功（共 $count 个频道）") }
                         reloadChannels()
                     }
                     is LanPushEvent.LiveSourceContent -> {
-                        repo.importLiveSourceContent(event.name, event.content, event.epgUrl)
+                        _uiState.update { it.copy(statusText = "正在解析本地直播列表...") }
+                        val (_, count) = repo.importLiveSourceContent(event.name, event.content, event.epgUrl)
+                        _uiState.update { it.copy(statusText = "导入成功（共 $count 个频道）") }
                         reloadChannels()
                     }
                     else -> Unit
                 }
+            }.onFailure { err ->
+                _uiState.update { it.copy(statusText = "导入失败：${err.message ?: "无法读取直播源"}") }
             }
         }
     }

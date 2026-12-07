@@ -1,0 +1,399 @@
+package com.reel.phone.ui.me
+
+import android.annotation.SuppressLint
+import android.net.Uri
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import com.reel.core.data.MediaRepository
+import com.reel.core.designsystem.theme.ReelColors
+import com.reel.core.model.SourceConfig
+import com.reel.phone.ui.sources.PortraitCaptureActivity
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import javax.inject.Inject
+
+@HiltViewModel
+class TvRemoteConfigViewModel @Inject constructor(
+    private val repository: MediaRepository,
+    private val okHttpClient: OkHttpClient
+) : ViewModel() {
+
+    val phoneConfigs: StateFlow<List<SourceConfig>> = repository.observeSourceConfigs()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _message = MutableStateFlow<String?>(null)
+    val message: StateFlow<String?> = _message.asStateFlow()
+
+    private val _busy = MutableStateFlow(false)
+    val busy: StateFlow<Boolean> = _busy.asStateFlow()
+
+    fun pushPhoneConfigToTv(tvBaseUrl: String, cfg: SourceConfig, onPushed: () -> Unit) {
+        val base = tvBaseUrl.trimEnd('/')
+        viewModelScope.launch {
+            _busy.value = true
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val payload = JSONObject().apply {
+                        put("name", cfg.name)
+                        if (cfg.url.startsWith("http://", ignoreCase = true) || cfg.url.startsWith("https://", ignoreCase = true)) {
+                            put("url", cfg.url)
+                        } else {
+                            error("该源为本地配置，请在下方控制台选择本地 JSON 文件推送")
+                        }
+                    }
+                    val req = Request.Builder()
+                        .url("$base/api/vod")
+                        .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                        .build()
+                    okHttpClient.newCall(req).execute().use { resp ->
+                        val body = resp.body?.string().orEmpty()
+                        val json = runCatching { JSONObject(body) }.getOrNull()
+                        if (!resp.isSuccessful || json?.optBoolean("ok", false) != true) {
+                            error(json?.optString("error")?.ifBlank { "HTTP ${resp.code}" } ?: "HTTP ${resp.code}")
+                        }
+                        json.optString("message").ifBlank { "已推送「${cfg.name}」到电视" }
+                    }
+                }
+            }
+            _busy.value = false
+            result.onSuccess { msg ->
+                _message.value = msg
+                onPushed()
+            }.onFailure { err ->
+                _message.value = "推送失败：${err.message ?: "无法连接电视"}"
+            }
+        }
+    }
+
+    fun consumeMessage() {
+        _message.value = null
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun TvRemoteConfigScreen(
+    onBack: () -> Unit,
+    viewModel: TvRemoteConfigViewModel = hiltViewModel()
+) {
+    val phoneConfigs by viewModel.phoneConfigs.collectAsState()
+    val message by viewModel.message.collectAsState()
+    val busy by viewModel.busy.collectAsState()
+    val snackbar = remember { SnackbarHostState() }
+
+    var tvUrl by remember { mutableStateOf<String?>(null) }
+    var manualInput by remember { mutableStateOf("") }
+    var showSyncSheet by remember { mutableStateOf(false) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+
+    val filePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        pendingFileCallback?.onReceiveValue(if (uri != null) arrayOf(uri) else null)
+        pendingFileCallback = null
+    }
+
+    val qrLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
+        val raw = result.contents?.trim().orEmpty()
+        if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)) {
+            tvUrl = raw
+        }
+    }
+
+    fun launchScanner() {
+        val opts = ScanOptions().apply {
+            setCaptureActivity(PortraitCaptureActivity::class.java)
+            setOrientationLocked(true)
+            setBeepEnabled(false)
+            setPrompt("扫描电视端「掌灯 TV」二维码")
+        }
+        qrLauncher.launch(opts)
+    }
+
+    LaunchedEffect(message) {
+        message?.let {
+            snackbar.showSnackbar(it)
+            viewModel.consumeMessage()
+        }
+    }
+
+    Scaffold(
+        containerColor = ReelColors.Ink,
+        snackbarHost = { SnackbarHost(snackbar) }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(ReelColors.Ink)
+                .padding(padding)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = ReelColors.Paper)
+                }
+                Text(
+                    text = "连接掌灯 TV",
+                    fontFamily = FontFamily.Serif,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 20.sp,
+                    color = ReelColors.Paper,
+                    modifier = Modifier.weight(1f)
+                )
+                if (tvUrl != null) {
+                    TextButton(onClick = { showSyncSheet = true }) {
+                        Icon(Icons.Default.CloudUpload, contentDescription = null, tint = ReelColors.Lamp, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("同步手机源", color = ReelColors.Lamp, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
+                    }
+                    IconButton(onClick = ::launchScanner) {
+                        Icon(Icons.Default.QrCodeScanner, contentDescription = "重新扫码", tint = ReelColors.Paper)
+                    }
+                }
+            }
+
+            if (tvUrl == null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 20.dp, vertical = 20.dp)
+                        .widthIn(max = 560.dp)
+                        .align(Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Surface(
+                        color = ReelColors.Ink2,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, ReelColors.Line)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Icon(Icons.Default.Tv, contentDescription = null, tint = ReelColors.Lamp, modifier = Modifier.size(26.dp))
+                                Text(
+                                    text = "扫码配置电视端",
+                                    fontFamily = FontFamily.Serif,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 19.sp,
+                                    color = ReelColors.Paper
+                                )
+                            }
+                            Text(
+                                text = "请确保手机与电视连接在同一 Wi-Fi，打开电视端「掌灯 TV」点击扫码按钮，扫描屏幕二维码即可：\n• 一键把手机已配置的影视源推送到电视\n• 远程新增/切换/删除电视影视源与直播源\n• 直接管理电视设置项与首页板块开关",
+                                color = ReelColors.BodyText,
+                                fontSize = 13.5.sp,
+                                lineHeight = 22.sp
+                            )
+                            Button(
+                                onClick = ::launchScanner,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ReelColors.Lamp,
+                                    contentColor = ReelColors.LampInk
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                            ) {
+                                Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(20.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("扫码连接掌灯 TV", fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
+                            }
+                        }
+                    }
+
+                    Surface(
+                        color = ReelColors.Ink2,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, ReelColors.Line)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text("或手动输入电视局域网地址", color = ReelColors.Dim, fontSize = 13.sp)
+                            OutlinedTextField(
+                                value = manualInput,
+                                onValueChange = { manualInput = it },
+                                placeholder = { Text("例如：http://192.168.100.27:9978", color = ReelColors.Faint) },
+                                singleLine = true,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = ReelColors.Lamp,
+                                    unfocusedBorderColor = ReelColors.Line,
+                                    focusedTextColor = ReelColors.Paper,
+                                    unfocusedTextColor = ReelColors.Paper,
+                                    focusedContainerColor = ReelColors.Ink3,
+                                    unfocusedContainerColor = ReelColors.Ink3
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    val clean = manualInput.trim()
+                                    if (clean.startsWith("http://") || clean.startsWith("https://")) {
+                                        tvUrl = clean
+                                    }
+                                },
+                                border = BorderStroke(1.dp, ReelColors.Lamp.copy(alpha = 0.5f)),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("连接电视", color = ReelColors.Lamp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            } else {
+                val activeUrl = tvUrl!!
+                AndroidView(
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            setBackgroundColor(ReelColors.Ink.toArgb())
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = false
+                            }
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onShowFileChooser(
+                                    webView: WebView?,
+                                    filePathCallback: ValueCallback<Array<Uri>>?,
+                                    fileChooserParams: FileChooserParams?
+                                ): Boolean {
+                                    pendingFileCallback?.onReceiveValue(null)
+                                    pendingFileCallback = filePathCallback
+                                    filePickerLauncher.launch("*/*")
+                                    return true
+                                }
+                            }
+                            loadUrl(activeUrl)
+                            webViewRef = this
+                        }
+                    },
+                    update = { view ->
+                        if (view.url != activeUrl) {
+                            view.loadUrl(activeUrl)
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                )
+            }
+        }
+    }
+
+    if (showSyncSheet && tvUrl != null) {
+        AlertDialog(
+            onDismissRequest = { showSyncSheet = false },
+            containerColor = ReelColors.Ink2,
+            titleContentColor = ReelColors.Paper,
+            textContentColor = ReelColors.BodyText,
+            title = {
+                Text("同步手机影视源到电视", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                if (phoneConfigs.isEmpty()) {
+                    Text("手机端暂未导入影视源，可在下方控制台直接粘贴链接推送。", color = ReelColors.Dim)
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.heightIn(max = 320.dp)
+                    ) {
+                        items(phoneConfigs, key = { it.id }) { cfg ->
+                            Surface(
+                                color = ReelColors.Ink3,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, ReelColors.Line)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(cfg.name, color = ReelColors.Paper, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${cfg.sites.size} 个站点", color = ReelColors.Dim, fontSize = 12.sp)
+                                    }
+                                    Button(
+                                        enabled = !busy,
+                                        onClick = {
+                                            viewModel.pushPhoneConfigToTv(tvUrl!!, cfg) {
+                                                showSyncSheet = false
+                                                webViewRef?.evaluateJavascript("if(window.loadState) loadState(false);", null)
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = ReelColors.Lamp,
+                                            contentColor = ReelColors.LampInk
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Text("推送", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSyncSheet = false }) {
+                    Text("关闭", color = ReelColors.Lamp)
+                }
+            }
+        )
+    }
+}

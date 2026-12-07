@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -169,6 +170,7 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onOpenSources: (initialTab: Int) -> Unit,
     onOpenHomeSections: () -> Unit,
+    onOpenTvRemote: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel()
 ) {
     val state by viewModel.state.collectAsState()
@@ -227,6 +229,14 @@ fun SettingsScreen(
                         title = "影视源设置",
                         detail = state.activeConfigName,
                         onClick = { onOpenSources(0) }
+                    )
+                }
+                item {
+                    SettingsRowCard(
+                        icon = Icons.Default.Tv,
+                        title = "连接掌灯 TV",
+                        detail = "扫码配置与同步源",
+                        onClick = onOpenTvRemote
                     )
                 }
                 item {

@@ -26,25 +26,34 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.reel.core.designsystem.theme.ReelColors
 import com.reel.tv.lan.LanPushEvent
 import com.reel.tv.lan.QrBitmapGenerator
+import com.reel.tv.lan.TvLanAdminEntryPoint
 import com.reel.tv.lan.TvLanSyncServer
+import dagger.hilt.android.EntryPointAccessors
 
 @Composable
 fun LanQrDialog(
-    title: String = "手机扫码推送配置",
-    subtitle: String = "手机与电视连接同一 Wi-Fi，用微信或浏览器扫码即可导入影视源、直播源或推送搜片",
+    title: String = "手机扫码控制台",
+    subtitle: String = "手机与电视连接同一 Wi-Fi，扫码即可导源、切换/删除配置、远程管理 TV 设置与搜片",
     statusMessage: String = "",
     onEvent: (LanPushEvent) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val server = remember { TvLanSyncServer() }
+    val appContext = LocalContext.current.applicationContext
+    val adminBridge = remember(appContext) {
+        runCatching {
+            EntryPointAccessors.fromApplication(appContext, TvLanAdminEntryPoint::class.java).adminService()
+        }.getOrNull()
+    }
+    val server = remember(adminBridge) { TvLanSyncServer(adminBridge = adminBridge) }
     var url by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(Unit) {
@@ -58,68 +67,80 @@ fun LanQrDialog(
         }
     }
 
-    val qrBitmap = remember(url) { url?.let { QrBitmapGenerator.generate(it, 320) } }
+    val qrBitmap = remember(url) { url?.let { QrBitmapGenerator.generate(it, 420) } }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Row(
             modifier = Modifier
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(14.dp))
                 .background(ReelColors.Ink2)
-                .border(1.5.dp, ReelColors.Lamp.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
-                .padding(28.dp),
+                .border(2.dp, ReelColors.Lamp.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                .padding(32.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(24.dp)
+            horizontalArrangement = Arrangement.spacedBy(32.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(210.dp)
-                    .clip(RoundedCornerShape(8.dp))
+                    .size(264.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .background(Color.White)
-                    .padding(10.dp),
+                    .padding(12.dp),
                 contentAlignment = Alignment.Center
             ) {
                 if (qrBitmap != null) {
                     Image(
                         bitmap = qrBitmap.asImageBitmap(),
                         contentDescription = "局域网扫码二维码",
-                        modifier = Modifier.size(190.dp)
+                        modifier = Modifier.size(240.dp)
                     )
                 } else {
-                    Text("启动服务中...", color = Color.Black, fontSize = 14.sp)
+                    Text("启动服务中...", color = Color.Black, fontSize = 16.sp)
                 }
             }
 
-            Column(modifier = Modifier.width(300.dp)) {
+            Column(modifier = Modifier.width(380.dp)) {
                 Text(
                     text = title,
                     color = ReelColors.Paper,
-                    fontFamily = FontFamily.Serif,
+                    fontFamily = TvFontFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 22.sp
+                    fontSize = 28.sp
                 )
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(12.dp))
                 Text(
                     text = subtitle,
                     color = ReelColors.BodyText,
-                    fontSize = 14.sp,
-                    lineHeight = 22.sp
+                    fontFamily = TvFontFamily,
+                    fontSize = 17.sp,
+                    lineHeight = 26.sp
                 )
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(16.dp))
                 Text(
                     text = url ?: "未检测到局域网连接",
                     color = ReelColors.Lamp,
+                    fontFamily = TvFontFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp
+                    fontSize = 20.sp
                 )
                 if (statusMessage.isNotBlank()) {
-                    Spacer(Modifier.height(10.dp))
+                    val statusColor = when {
+                        statusMessage.contains("失败") || statusMessage.contains("错误") || statusMessage.contains("无法") -> ReelColors.LiveRed
+                        statusMessage.contains("正在") -> ReelColors.Lamp
+                        else -> ReelColors.FastGreen
+                    }
+                    Spacer(Modifier.height(12.dp))
                     Text(
                         text = statusMessage,
-                        color = ReelColors.FastGreen,
-                        fontSize = 14.sp
+                        color = statusColor,
+                        fontFamily = TvFontFamily,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Medium
                     )
                 }
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(22.dp))
                 TvActionButton(text = "关闭", onClick = onDismiss)
             }
         }

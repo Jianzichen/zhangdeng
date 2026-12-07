@@ -1,9 +1,10 @@
 package com.reel.tv.ui.components
 
-import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -18,7 +19,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BookmarkBorder
@@ -30,23 +30,33 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.reel.core.designsystem.theme.ReelColors
+import com.reel.tv.R
 
 enum class TvDestination(val label: String, val icon: ImageVector) {
     SEARCH("搜索", Icons.Outlined.Search),
@@ -57,48 +67,133 @@ enum class TvDestination(val label: String, val icon: ImageVector) {
     SETTINGS("设置", Icons.Outlined.Settings)
 }
 
+val TvNavRailCollapsedWidth = 96.dp
+
+/**
+ * Deterministic D-pad state machine for TV left rail:
+ * - Collapsed + focus on rail: Right key -> expand in place (zero jump); OK -> select & enter content
+ * - Expanded + focus on rail: Left key -> collapse in place (stay on rail); Right key -> collapse & enter content first button; OK -> select, collapse & enter content first button
+ * - Leaving rail automatically collapses it
+ */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TvNavRail(
     selected: TvDestination,
-    onSelect: (TvDestination) -> Unit,
+    onSelectAndEnterContent: (TvDestination) -> Unit,
+    onEnterCurrentContent: () -> Unit,
+    onRailFocusChanged: (Boolean) -> Unit,
     railFocusRequester: FocusRequester,
     modifier: Modifier = Modifier
 ) {
     var railFocused by remember { mutableStateOf(false) }
+    var isExpanded by remember { mutableStateOf(false) }
+    var focusedDest by remember { mutableStateOf<TvDestination?>(null) }
+
+    // Collapse only after focus genuinely leaves the rail (debounced so sibling Up/Down focus transfers never flicker-collapse)
+    LaunchedEffect(railFocused) {
+        if (!railFocused) {
+            delay(60L)
+            isExpanded = false
+        }
+    }
 
     Column(
         modifier = modifier
             .fillMaxHeight()
-            .width(if (railFocused) 186.dp else 76.dp)
-            .animateContentSize()
-            .background(ReelColors.Ink.copy(alpha = 0.96f))
-            .onFocusChanged { railFocused = it.hasFocus }
-            .padding(top = TvOverscanPadding.Vertical, bottom = TvOverscanPadding.Vertical, start = 14.dp, end = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .width(if (isExpanded) 248.dp else TvNavRailCollapsedWidth)
+            .background(if (isExpanded) Color(0xF716130F) else Color(0xEA16130F))
+            // Route any external focus entry synchronously to the currently selected menu item (zero flash on "搜索")
+            .focusProperties { enter = { railFocusRequester } }
+            .focusGroup()
+            .onFocusChanged { state ->
+                val now = state.hasFocus
+                if (now != railFocused) {
+                    railFocused = now
+                    onRailFocusChanged(now)
+                }
+            }
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (keyEvent.key) {
+                    Key.DirectionUp -> focusedDest == TvDestination.entries.first()
+                    Key.DirectionDown -> focusedDest == TvDestination.entries.last()
+                    Key.DirectionRight -> {
+                        if (!isExpanded) {
+                            // Collapsed -> Right expands in place without jumping focus
+                            isExpanded = true
+                            true
+                        } else {
+                            // Expanded -> Right collapses and moves focus to page's first button
+                            isExpanded = false
+                            onEnterCurrentContent()
+                            true
+                        }
+                    }
+                    Key.DirectionLeft -> {
+                        if (isExpanded) {
+                            // Expanded -> Left collapses in place while keeping focus on rail
+                            isExpanded = false
+                            true
+                        } else {
+                            // Already collapsed -> consume Left so focus stays steady on rail
+                            true
+                        }
+                    }
+                    else -> false
+                }
+            }
+            .padding(
+                top = TvOverscanPadding.Vertical,
+                bottom = TvOverscanPadding.Vertical,
+                // Slight visual right-centering offset when collapsed so logo & icons sit dead-center inside visible rail
+                start = if (isExpanded) 14.dp else 18.dp,
+                end = if (isExpanded) 14.dp else 10.dp
+            ),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(64.dp),
+            contentAlignment = Alignment.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .size(12.dp)
-                    .clip(CircleShape)
-                    .background(ReelColors.Lamp)
-            )
-            if (railFocused) {
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    text = "掌灯 TV",
-                    color = ReelColors.Paper,
-                    fontFamily = FontFamily.Serif,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp
+            if (!isExpanded) {
+                Image(
+                    painter = painterResource(id = R.mipmap.ic_launcher),
+                    contentDescription = "掌灯 TV",
+                    modifier = Modifier
+                        .size(50.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .border(1.dp, ReelColors.Lamp.copy(alpha = 0.25f), RoundedCornerShape(13.dp))
                 )
+            } else {
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = "掌灯",
+                        color = ReelColors.Lamp,
+                        fontFamily = TvSerifFontFamily,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 42.sp,
+                        letterSpacing = 2.sp
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "TV",
+                        color = ReelColors.Dim,
+                        fontFamily = TvFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 20.sp,
+                        modifier = Modifier.padding(bottom = 6.dp)
+                    )
+                }
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(6.dp))
 
         TvDestination.entries.forEach { dest ->
             val isSelected = dest == selected
@@ -112,48 +207,55 @@ fun TvNavRail(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = if (isExpanded) Arrangement.Start else Arrangement.Center,
                 modifier = itemModifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(
                         when {
-                            itemFocused -> ReelColors.Lamp
+                            itemFocused -> TvFocusFillColor
                             isSelected -> ReelColors.Ink3
                             else -> Color.Transparent
                         }
                     )
                     .border(
-                        width = if (itemFocused) 2.dp else 0.dp,
-                        color = if (itemFocused) ReelColors.Lamp else Color.Transparent,
-                        shape = RoundedCornerShape(8.dp)
+                        width = if (itemFocused) 3.dp else 0.dp,
+                        color = if (itemFocused) TvFocusRingColor else Color.Transparent,
+                        shape = RoundedCornerShape(10.dp)
                     )
                     .clickable(
                         interactionSource = interaction,
                         indication = null
-                    ) { onSelect(dest) }
+                    ) {
+                        isExpanded = false
+                        onSelectAndEnterContent(dest)
+                    }
+                    .onFocusChanged { if (it.isFocused) focusedDest = dest }
                     .focusable(interactionSource = interaction)
-                    .padding(horizontal = 12.dp, vertical = 12.dp)
+                    .padding(horizontal = if (isExpanded) 18.dp else 0.dp, vertical = 14.dp)
             ) {
                 Icon(
                     imageVector = dest.icon,
                     contentDescription = dest.label,
                     tint = when {
-                        itemFocused -> ReelColors.LampInk
+                        itemFocused -> Color(0xFF161008)
                         isSelected -> ReelColors.Lamp
                         else -> ReelColors.Dim
                     },
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(32.dp)
                 )
-                if (railFocused) {
-                    Spacer(Modifier.width(12.dp))
+                if (isExpanded) {
+                    Spacer(Modifier.width(16.dp))
                     Text(
                         text = dest.label,
                         color = when {
-                            itemFocused -> ReelColors.LampInk
+                            itemFocused -> Color(0xFF161008)
                             isSelected -> ReelColors.Paper
-                            else -> ReelColors.Dim
+                            else -> ReelColors.BodyText
                         },
-                        fontSize = 15.sp,
+                        fontFamily = TvSerifFontFamily,
+                        fontSize = 27.sp,
+                        letterSpacing = 1.sp,
                         fontWeight = if (isSelected || itemFocused) FontWeight.Bold else FontWeight.Medium
                     )
                 }

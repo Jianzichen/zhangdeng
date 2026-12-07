@@ -4,12 +4,15 @@ import android.content.Context
 import android.os.Build
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import coil3.SingletonImageLoader
 import com.reel.core.data.MediaRepository
+import java.io.File
 import com.reel.core.database.entity.LiveSourceEntity
 import com.reel.core.database.prefs.ReelPreferences
 import com.reel.core.model.HomeSectionPref
 import com.reel.core.model.SourceConfig
 import com.reel.core.player.TvAudioCapabilities
+import com.reel.core.player.TvHardwareProfile
 import com.reel.tv.BuildConfig
 import com.reel.tv.lan.LanPushEvent
 import com.reel.tv.ui.home.TvHomeSectionPolicy
@@ -37,6 +40,7 @@ data class TvSettingsUiState(
     val homeSections: List<HomeSectionPref> = TvHomeSectionPolicy.TV_DEFAULT_SECTIONS,
     val deviceAudioSummary: String = "",
     val deviceOsSummary: String = "",
+    val cacheSizeText: String = "0.0 MB",
     val statusMessage: String = "",
     val pendingUpdate: TvReleaseInfo? = null,
     val downloadProgress: Int? = null
@@ -53,9 +57,13 @@ class TvSettingsViewModel @Inject constructor(
     private val statusFlow = MutableStateFlow("")
     private val updateFlow = MutableStateFlow<TvReleaseInfo?>(null)
     private val progressFlow = MutableStateFlow<Int?>(null)
+    private val cacheSizeFlow = MutableStateFlow(computeCacheSizeText(appContext))
+    private val importSuccessCounter = MutableStateFlow(0)
+    val importCompletedTick: StateFlow<Int> = importSuccessCounter
 
     private val audioSummary = TvAudioCapabilities.describeDeviceCapabilities(appContext)
-    private val osSummary = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · v${BuildConfig.VERSION_NAME}"
+    private val hardwareProfile = TvHardwareProfile.detect(appContext)
+    private val osSummary = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · v${BuildConfig.VERSION_NAME} · ${hardwareProfile.deviceSummary}"
 
     val uiState: StateFlow<TvSettingsUiState> = combine(
         combine(repo.observeSourceConfigs(), repo.observeLiveSources(), repo.observeActiveLiveSourceId()) { a, b, c -> Triple(a, b, c) },
@@ -63,8 +71,8 @@ class TvSettingsViewModel @Inject constructor(
             listOf(a, b, c, d)
         },
         prefs.tvHomeSectionPrefs,
-        combine(statusFlow, updateFlow, progressFlow) { s, u, p -> Triple(s, u, p) }
-    ) { (vods, lives, activeLive), flags, sections, (status, update, progress) ->
+        combine(statusFlow, updateFlow, progressFlow, cacheSizeFlow) { s, u, p, c -> listOf(s, u, p, c) }
+    ) { (vods, lives, activeLive), flags, sections, meta ->
         TvSettingsUiState(
             vodConfigs = vods,
             liveSources = lives,
@@ -76,9 +84,10 @@ class TvSettingsViewModel @Inject constructor(
             homeSections = TvHomeSectionPolicy.resolveSections(sections),
             deviceAudioSummary = audioSummary,
             deviceOsSummary = osSummary,
-            statusMessage = status,
-            pendingUpdate = update,
-            downloadProgress = progress
+            cacheSizeText = meta[3] as String,
+            statusMessage = meta[0] as String,
+            pendingUpdate = meta[1] as TvReleaseInfo?,
+            downloadProgress = meta[2] as Int?
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TvSettingsUiState())
 
@@ -118,7 +127,7 @@ class TvSettingsViewModel @Inject constructor(
 
     fun selectLiveSource(id: String?) = viewModelScope.launch {
         repo.selectLiveSource(id)
-        statusFlow.value = if (id == null) "已切回 TVBox 默认直播源" else "已切换当前直播源"
+        statusFlow.value = if (id == null) "已切换为「当前影视源附带直播」" else "已切换当前直播源"
     }
 
     fun deleteLiveSource(id: String) = viewModelScope.launch {
@@ -134,19 +143,25 @@ class TvSettingsViewModel @Inject constructor(
                     repo.importConfigFromUrl(event.url)
                     repo.launchHomeRefreshInBackground(BuildConfig.TMDB_API_KEY, forceRestart = true)
                     statusFlow.value = "影视源导入成功"
+                    importSuccessCounter.value += 1
                 }
                 is LanPushEvent.VodSourceJson -> {
                     repo.importConfigFromJson(event.json, "lan://push", event.name)
                     repo.launchHomeRefreshInBackground(BuildConfig.TMDB_API_KEY, forceRestart = true)
                     statusFlow.value = "本地 JSON 影视源导入成功"
+                    importSuccessCounter.value += 1
                 }
                 is LanPushEvent.LiveSourceUrl -> {
-                    repo.importLiveSourceUrl(event.name, event.url, event.epgUrl)
-                    statusFlow.value = "直播源「${event.name}」导入成功"
+                    statusFlow.value = "正在校验并获取直播源..."
+                    val (_, count) = repo.importLiveSourceUrl(event.name, event.url, event.epgUrl)
+                    statusFlow.value = "直播源「${event.name}」导入成功（共 $count 个频道）"
+                    importSuccessCounter.value += 1
                 }
                 is LanPushEvent.LiveSourceContent -> {
-                    repo.importLiveSourceContent(event.name, event.content, event.epgUrl)
-                    statusFlow.value = "本地直播源「${event.name}」导入成功"
+                    statusFlow.value = "正在解析本地直播列表..."
+                    val (_, count) = repo.importLiveSourceContent(event.name, event.content, event.epgUrl)
+                    statusFlow.value = "本地直播源「${event.name}」导入成功（共 $count 个频道）"
+                    importSuccessCounter.value += 1
                 }
                 is LanPushEvent.SearchQuery -> {
                     statusFlow.value = "请在搜索页使用扫码搜片"
@@ -155,6 +170,40 @@ class TvSettingsViewModel @Inject constructor(
         }.onFailure { err ->
             statusFlow.value = "推送失败：${err.message ?: "未知错误"}"
         }
+    }
+
+    fun clearStatus() {
+        statusFlow.value = ""
+    }
+
+    fun clearCache() = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        val beforeBytes = computeCacheBytes(appContext)
+        runCatching {
+            val loader = SingletonImageLoader.get(appContext)
+            loader.memoryCache?.clear()
+            loader.diskCache?.clear()
+        }
+        runCatching { File(appContext.cacheDir, "tv_image_cache").deleteRecursively() }
+        runCatching { File(appContext.cacheDir, "updates").deleteRecursively() }
+        runCatching { repo.clearTransientCaches() }
+        cacheSizeFlow.value = computeCacheSizeText(appContext)
+        val freedMb = beforeBytes / (1024.0 * 1024.0)
+        statusFlow.value = "缓存已清理（释放 %.1f MB），源与观影记录不受影响".format(freedMb)
+    }
+
+    private fun computeCacheBytes(context: Context): Long {
+        fun dirSize(f: File): Long {
+            if (!f.exists()) return 0L
+            if (f.isFile) return f.length()
+            return f.listFiles()?.sumOf { dirSize(it) } ?: 0L
+        }
+        return dirSize(File(context.cacheDir, "tv_image_cache")) +
+            dirSize(File(context.cacheDir, "updates"))
+    }
+
+    private fun computeCacheSizeText(context: Context): String {
+        val mb = computeCacheBytes(context) / (1024.0 * 1024.0)
+        return "%.1f MB".format(mb)
     }
 
     fun checkUpdate() = viewModelScope.launch {

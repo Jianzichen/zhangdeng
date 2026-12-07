@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>掌灯（Lamplit）移动端色系色卡</title>
+<style>
+  :root {
+    --ink: #16130F;
+    --ink2: #1F1B16;
+    --ink3: #2A251E;
+    --paper: #EFE7DA;
+    --body: #D6CDBF;
+    --dim: #A0968A;
+    --faint: #6C6358;
+    --lamp: #E9B872;
+    --lamp-ink: #2B1F0E;
+    --line: rgba(239, 231, 218, 0.12);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 40px 28px 64px;
+    background: var(--ink);
+    color: var(--paper);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  .wrap { max-width: 980px; margin: 0 auto; }
+  h1 {
+    font-family: Georgia, "Songti SC", "SimSun", serif;
+    font-size: 30px;
+    margin: 0 0 8px;
+    letter-spacing: 1px;
+  }
+  .sub { color: var(--dim); font-size: 14px; margin: 0 0 36px; }
+  h2 {
+    font-family: Georgia, "Songti SC", "SimSun", serif;
+    font-size: 19px;
+    margin: 34px 0 14px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--line);
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+    gap: 14px;
+  }
+  .card {
+    background: var(--ink2);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    overflow: hidden;
+    cursor: pointer;
+    transition: transform .15s ease, border-color .15s ease;
+  }
+  .card:hover { transform: translateY(-2px); border-color: rgba(233, 184, 114, 0.5); }
+  .swatch {
+    height: 82px;
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    padding: 10px 12px;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .info { padding: 12px; }
+  .token { font-weight: 700; font-size: 14px; color: var(--paper); }
+  .hex { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; color: var(--lamp); margin-top: 2px; }
+  .desc { font-size: 12px; color: var(--dim); margin-top: 6px; line-height: 1.5; }
+  .toast {
+    position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+    background: var(--lamp); color: var(--lamp-ink);
+    padding: 8px 18px; border-radius: 20px; font-size: 13px; font-weight: 700;
+    opacity: 0; pointer-events: none; transition: opacity .2s;
+  }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>掌灯（Lamplit）移动端色系色卡</h1>
+  <p class="sub">暖黑放映厅 × 琥珀灯焰 × 温润纸白 · 点击任意色卡即可复制 Hex 色值</p>
+
+  <h2>一、背景层级（暖黑墨色系）</h2>
+  <div class="grid">
+    <div class="card" data-copy="#16130F">
+      <div class="swatch" style="background:#16130F; color:#EFE7DA; border-bottom:1px solid rgba(239,231,218,.12);"><span>深暖炭黑</span><span>#16130F</span></div>
+      <div class="info"><div class="token">Ink</div><div class="hex">0xFF16130F</div><div class="desc">页面主底色、窗口背景、导航栏底色</div></div>
+    </div>
+    <div class="card" data-copy="#1F1B16">
+      <div class="swatch" style="background:#1F1B16; color:#EFE7DA;"><span>暖焦褐黑</span><span>#1F1B16</span></div>
+      <div class="info"><div class="token">Ink2</div><div class="hex">0xFF1F1B16</div><div class="desc">卡片、弹窗、搜索框、设置行、平板侧栏</div></div>
+    </div>
+    <div class="card" data-copy="#2A251E">
+      <div class="swatch" style="background:#2A251E; color:#EFE7DA;"><span>深咖灰褐</span><span>#2A251E</span></div>
+      <div class="info"><div class="token">Ink3</div><div class="hex">0xFF2A251E</div><div class="desc">次级抬升面、选中态容器、筛选胶囊</div></div>
+    </div>
+  </div>
+
+  <h2>二、品牌主色（琥珀灯焰系）</h2>
+  <div class="grid">
+    <div class="card" data-copy="#E9B872">
+      <div class="swatch" style="background:#E9B872; color:#2B1F0E;"><span>暖琥珀金</span><span>#E9B872</span></div>
+      <div class="info"><div class="token">Lamp</div><div class="hex">0xFFE9B872</div><div class="desc">主按钮、选中图标、进度条、热播与链接高亮</div></div>
+    </div>
+    <div class="card" data-copy="#2B1F0E">
+      <div class="swatch" style="background:#2B1F0E; color:#E9B872;"><span>深焙棕褐</span><span>#2B1F0E</span></div>
+      <div class="info"><div class="token">LampInk</div><div class="hex">0xFF2B1F0E</div><div class="desc">琥珀主按钮上的深褐文字与图标</div></div>
+    </div>
+    <div class="card" data-copy="#F7DAA8">
+      <div class="swatch" style="background:#F7DAA8; color:#2B1F0E;"><span>亮浅金焰尖</span><span>#F7DAA8</span></div>
+      <div class="info"><div class="token">FlameTop</div><div class="hex">0xFFF7DAA8</div><div class="desc">App 图标灯焰渐变顶部高光色</div></div>
+    </div>
+    <div class="card" data-copy="#D2914A">
+      <div class="swatch" style="background:#D2914A; color:#16130F;"><span>深焦糖金</span><span>#D2914A</span></div>
+      <div class="info"><div class="token">FlameBottom</div><div class="hex">0xFFD2914A</div><div class="desc">App 图标灯焰渐变底部暖金色</div></div>
+    </div>
+  </div>
+
+  <h2>三、文字层级（温润纸白色系）</h2>
+  <div class="grid">
+    <div class="card" data-copy="#EFE7DA">
+      <div class="swatch" style="background:#EFE7DA; color:#16130F;"><span>温润米白</span><span>#EFE7DA</span></div>
+      <div class="info"><div class="token">Paper</div><div class="hex">0xFFEFE7DA</div><div class="desc">主标题、片名、主要按钮与导航文字</div></div>
+    </div>
+    <div class="card" data-copy="#D6CDBF">
+      <div class="swatch" style="background:#D6CDBF; color:#16130F;"><span>柔沙浅灰</span><span>#D6CDBF</span></div>
+      <div class="info"><div class="token">BodyText</div><div class="hex">0xFFD6CDBF</div><div class="desc">正文段落、影片简介、弹窗说明</div></div>
+    </div>
+    <div class="card" data-copy="#A0968A">
+      <div class="swatch" style="background:#A0968A; color:#16130F;"><span>暖石中灰</span><span>#A0968A</span></div>
+      <div class="info"><div class="token">Dim</div><div class="hex">0xFFA0968A</div><div class="desc">副标题、年份/集数元信息、次要按钮</div></div>
+    </div>
+    <div class="card" data-copy="#6C6358">
+      <div class="swatch" style="background:#6C6358; color:#EFE7DA;"><span>暗褐深灰</span><span>#6C6358</span></div>
+      <div class="info"><div class="token">Faint</div><div class="hex">0xFF6C6358</div><div class="desc">未选中导航、弱提示、占位与辅助图标</div></div>
+    </div>
+  </div>
+
+  <h2>四、分割线与功能语义色</h2>
+  <div class="grid">
+    <div class="card" data-copy="#1FEFE7DA">
+      <div class="swatch" style="background:#16130F; color:#EFE7DA; box-shadow: inset 0 0 0 2px rgba(239,231,218,0.12);"><span>极细暖灰线</span><span>12% Alpha</span></div>
+      <div class="info"><div class="token">Line</div><div class="hex">0x1FEFE7DA</div><div class="desc">分割线、卡片 1dp 描边（outline）</div></div>
+    </div>
+    <div class="card" data-copy="#E2614B">
+      <div class="swatch" style="background:#E2614B; color:#16130F;"><span>暖朱砂红</span><span>#E2614B</span></div>
+      <div class="info"><div class="token">LiveRed</div><div class="hex">0xFFE2614B</div><div class="desc">错误提示、冷却/失效状态、直播红标</div></div>
+    </div>
+    <div class="card" data-copy="#9CC49A">
+      <div class="swatch" style="background:#9CC49A; color:#16130F;"><span>柔青豆绿</span><span>#9CC49A</span></div>
+      <div class="info"><div class="token">FastGreen</div><div class="hex">0xFF9CC49A</div><div class="desc">极速线路、低延迟测速正常态</div></div>
+    </div>
+  </div>
+
+  <h2>五、核心渐变效果</h2>
+  <div class="grid">
+    <div class="card" data-copy="linear-gradient(180deg, #F7DAA8 0%, #E9B872 45%, #D2914A 100%)">
+      <div class="swatch" style="background:linear-gradient(180deg, #F7DAA8 0%, #E9B872 45%, #D2914A 100%); color:#2B1F0E;"><span>灯焰主体渐变</span><span>Icon</span></div>
+      <div class="info"><div class="token">Flame Gradient</div><div class="hex">#F7DAA8 → #E9B872 → #D2914A</div><div class="desc">掌灯 Logo 灯焰线性渐变</div></div>
+    </div>
+    <div class="card" data-copy="radial-gradient(circle, #3A2F22 0%, #16130F 100%)">
+      <div class="swatch" style="background:radial-gradient(circle, #3A2F22 0%, #16130F 100%); color:#EFE7DA;"><span>海报占位底</span><span>Poster</span></div>
+      <div class="info"><div class="token">Poster Fallback</div><div class="hex">#3A2F22 → #16130F</div><div class="desc">海报缺省时的暖暗径向底色</div></div>
+    </div>
+    <div class="card" data-copy="radial-gradient(circle, rgba(233,184,114,0.30) 0%, #16130F 72%)">
+      <div class="swatch" style="background:radial-gradient(circle, rgba(233,184,114,0.30) 0%, #16130F 72%); color:#EFE7DA;"><span>琥珀灯晕</span><span>Glow</span></div>
+      <div class="info"><div class="token">Lamp Glow</div><div class="hex">#E9B872 (30% → 0%)</div><div class="desc">图标背景与视觉焦点的暖光光晕</div></div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast">已复制色值</div>
+<script>
+  const toast = document.getElementById('toast');
+  let timer;
+  document.querySelectorAll('.card').forEach(card => {
+    card.addEventListener('click', () => {
+      const val = card.dataset.copy;
+      navigator.clipboard?.writeText(val);
+      toast.textContent = '已复制：' + val;
+      toast.classList.add('show');
+      clearTimeout(timer);
+      timer = setTimeout(() => toast.classList.remove('show'), 1400);
+    });
+  });
+</script>
+</body>
+</html>

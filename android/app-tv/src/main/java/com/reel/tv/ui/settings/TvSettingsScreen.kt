@@ -1,191 +1,422 @@
 package com.reel.tv.ui.settings
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.DashboardCustomize
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.LiveTv
+import androidx.compose.material.icons.outlined.Speaker
+import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.reel.core.designsystem.theme.ReelColors
 import com.reel.tv.ui.components.LanQrDialog
 import com.reel.tv.ui.components.TvActionButton
+import com.reel.tv.ui.components.TvFocusCard
+import com.reel.tv.ui.components.TvFocusFillColor
+import com.reel.tv.ui.components.TvFontFamily
+import com.reel.tv.ui.components.TvIconActionButton
 import com.reel.tv.ui.components.TvOverscanPadding
+import com.reel.tv.ui.components.TvSectionTitle
+import kotlinx.coroutines.delay
 
+private enum class SettingsCategory(val title: String, val icon: ImageVector) {
+    SOURCES("影视源与直播源", Icons.Outlined.CloudSync),
+    LIVE("直播与启动", Icons.Outlined.LiveTv),
+    AUDIO("声音与回音壁", Icons.Outlined.Speaker),
+    HOME("首页板块定制", Icons.Outlined.DashboardCustomize),
+    MAINTENANCE("缓存与更新", Icons.Outlined.Storage)
+}
+
+/**
+ * Apple TV / Plex / Infuse inspired 2-pane Settings:
+ * Left category menu + Right clean vertical list of spacious setting & source rows.
+ */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TvSettingsScreen(
+    enterContentTick: Int = 0,
     viewModel: TvSettingsViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsState()
+    val importTick by viewModel.importCompletedTick.collectAsState()
+    var selectedCategory by remember { mutableStateOf(SettingsCategory.SOURCES) }
     var showLanDialog by remember { mutableStateOf(false) }
+    val categoryRequesters = remember { SettingsCategory.entries.associateWith { FocusRequester() } }
+    val rightPaneFirstRequester = remember { FocusRequester() }
+    val defaultLiveFocusRequester = remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(ReelColors.Ink),
-        contentPadding = PaddingValues(
-            start = 24.dp,
-            end = TvOverscanPadding.Horizontal,
-            top = TvOverscanPadding.Vertical,
-            bottom = 48.dp
-        ),
-        verticalArrangement = Arrangement.spacedBy(22.dp)
-    ) {
-        item {
-            Text(
-                text = "设置",
-                color = ReelColors.Paper,
-                fontFamily = FontFamily.Serif,
-                fontWeight = FontWeight.Bold,
-                fontSize = 26.sp
-            )
-            if (state.statusMessage.isNotBlank()) {
-                Text(
-                    text = state.statusMessage,
-                    color = ReelColors.Lamp,
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(top = 6.dp)
-                )
+    LaunchedEffect(enterContentTick) {
+        if (enterContentTick > 0) {
+            val target = categoryRequesters[selectedCategory] ?: categoryRequesters.getValue(SettingsCategory.SOURCES)
+            repeat(5) {
+                delay(45L)
+                if (runCatching { target.requestFocus() }.isSuccess) return@LaunchedEffect
             }
         }
+    }
 
-        // 1. Sources (LAN QR Sync)
-        item {
-            SettingsCard("源管理（手机扫码免打字）") {
-                TvActionButton(
-                    text = "📱 手机扫码导入影视源 / 直播源",
-                    primary = true,
-                    onClick = { showLanDialog = true }
-                )
-                if (state.vodConfigs.isNotEmpty()) {
-                    Text("已导入影视源（点击切换激活）", color = ReelColors.Dim, fontSize = 13.sp)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        items(state.vodConfigs, key = { it.id }) { cfg ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                TvActionButton(
-                                    text = "${cfg.name} (${cfg.sites.size}站)",
-                                    primary = cfg.isActive,
-                                    onClick = { viewModel.activateVodConfig(cfg.id) }
+    LaunchedEffect(importTick) {
+        if (importTick > 0 && showLanDialog) {
+            delay(700L)
+            showLanDialog = false
+        }
+    }
+
+    LaunchedEffect(state.statusMessage) {
+        if (state.statusMessage.isNotBlank() && !state.statusMessage.contains("正在")) {
+            delay(3_500L)
+            viewModel.clearStatus()
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ReelColors.Ink)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(
+                    start = 28.dp,
+                    end = TvOverscanPadding.Horizontal,
+                    top = TvOverscanPadding.Vertical
+                ),
+            horizontalArrangement = Arrangement.spacedBy(28.dp)
+        ) {
+            // Left Category Column
+            Column(
+                modifier = Modifier
+                    .width(268.dp)
+                    .fillMaxHeight()
+                    .onPreviewKeyEvent { keyEvent ->
+                        if (keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.DirectionRight) {
+                            runCatching { rightPaneFirstRequester.requestFocus() }
+                            true
+                        } else {
+                            false
+                        }
+                    },
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                TvSectionTitle(title = "设置")
+                Spacer(Modifier.height(6.dp))
+
+                SettingsCategory.entries.forEach { cat ->
+                    val isSelected = cat == selectedCategory
+                    TvFocusCard(
+                        onClick = {
+                            selectedCategory = cat
+                            runCatching { rightPaneFirstRequester.requestFocus() }
+                        },
+                        onFocused = { selectedCategory = cat },
+                        focusedScale = 1.03f,
+                        containerColor = if (isSelected) Color(0xFF2B2319) else ReelColors.Ink2,
+                        modifier = Modifier
+                            .focusRequester(categoryRequesters.getValue(cat))
+                            .fillMaxWidth()
+                    ) { isFocused ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Icon(
+                                imageVector = cat.icon,
+                                contentDescription = cat.title,
+                                tint = when {
+                                    isFocused -> TvFocusFillColor
+                                    isSelected -> ReelColors.Lamp
+                                    else -> ReelColors.Dim
+                                },
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Text(
+                                text = cat.title,
+                                color = when {
+                                    isFocused -> TvFocusFillColor
+                                    isSelected -> ReelColors.Paper
+                                    else -> ReelColors.BodyText
+                                },
+                                fontFamily = TvFontFamily,
+                                fontSize = 24.sp,
+                                fontWeight = if (isSelected || isFocused) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Right Detail Pane: pressing Left exits back to the exact previously selected secondary menu
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .focusProperties {
+                        exit = { direction ->
+                            if (direction == FocusDirection.Left) {
+                                categoryRequesters[selectedCategory] ?: FocusRequester.Default
+                            } else {
+                                FocusRequester.Default
+                            }
+                        }
+                    }
+                    .focusGroup(),
+                contentPadding = PaddingValues(top = 4.dp, bottom = TvOverscanPadding.BottomSafe),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                when (selectedCategory) {
+                    SettingsCategory.SOURCES -> {
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "影视源与直播源",
+                                    color = ReelColors.Paper,
+                                    fontFamily = TvFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 22.sp
                                 )
                                 TvActionButton(
-                                    text = "删",
-                                    onClick = { viewModel.deleteVodConfig(cfg.id) }
+                                    text = "手机扫码添加源",
+                                    primary = true,
+                                    modifier = Modifier.focusRequester(rightPaneFirstRequester),
+                                    onClick = { showLanDialog = true }
+                                )
+                            }
+                        }
+
+                        item {
+                            SubHeader("已导入影视源（共 ${state.vodConfigs.size} 条）")
+                        }
+                        if (state.vodConfigs.isEmpty()) {
+                            item {
+                                EmptyHint("暂未导入影视源，点击右上角「手机扫码添加源」即可推送")
+                            }
+                        } else {
+                            items(state.vodConfigs, key = { "vod_${it.id}" }) { cfg ->
+                                SourceRowCard(
+                                    title = cfg.name,
+                                    subtitle = "${cfg.sites.size} 个站点 · ${cfg.url.take(48)}",
+                                    isActive = cfg.isActive,
+                                    onActivate = { viewModel.activateVodConfig(cfg.id) },
+                                    onDelete = {
+                                        // Keep focus inside Settings page after row removal (never jump to left rail)
+                                        runCatching { rightPaneFirstRequester.requestFocus() }
+                                        viewModel.deleteVodConfig(cfg.id)
+                                        scope.launch {
+                                            delay(60L)
+                                            runCatching { rightPaneFirstRequester.requestFocus() }
+                                        }
+                                    }
+                                )
+                            }
+                        }
+
+                        item {
+                            Spacer(Modifier.height(6.dp))
+                            SubHeader("直播源配置（单选生效）")
+                        }
+                        item(key = "live_default") {
+                            SourceRowCard(
+                                title = "当前影视源附带直播",
+                                subtitle = "自动读取当前激活影视源内附带的直播频道列表",
+                                isActive = state.activeLiveSourceId == null,
+                                activateModifier = Modifier.focusRequester(defaultLiveFocusRequester),
+                                onActivate = { viewModel.selectLiveSource(null) },
+                                onDelete = null
+                            )
+                        }
+                        items(state.liveSources, key = { "live_${it.id}" }) { live ->
+                            SourceRowCard(
+                                title = live.name,
+                                subtitle = if (live.isLocalFile) "本地上传列表" else live.urlOrFilePath.take(52),
+                                isActive = state.activeLiveSourceId == live.id,
+                                onActivate = { viewModel.selectLiveSource(live.id) },
+                                onDelete = {
+                                    runCatching { defaultLiveFocusRequester.requestFocus() }
+                                    viewModel.deleteLiveSource(live.id)
+                                    scope.launch {
+                                        delay(60L)
+                                        runCatching { defaultLiveFocusRequester.requestFocus() }
+                                    }
+                                }
+                            )
+                        }
+                    }
+
+                    SettingsCategory.LIVE -> {
+                        item { SubHeader("启动与长辈看电视习惯") }
+                        item {
+                            ToggleSettingRow(
+                                title = "启动直达电视直播",
+                                description = "开启后每次打开掌灯直接全屏播放上次看的央视/卫视频道，适合长辈专用电视",
+                                enabled = state.launchDirectlyToLive,
+                                modifier = Modifier.focusRequester(rightPaneFirstRequester),
+                                onToggle = viewModel::toggleLaunchDirectlyToLive
+                            )
+                        }
+                        item {
+                            ToggleSettingRow(
+                                title = "遥控器上键切下一台",
+                                description = if (state.liveChannelUpIsNext) "当前：上键下一台，下键上一台" else "当前：上键上一台，下键下一台",
+                                enabled = state.liveChannelUpIsNext,
+                                onToggle = viewModel::toggleLiveChannelUpIsNext
+                            )
+                        }
+                    }
+
+                    SettingsCategory.AUDIO -> {
+                        item { SubHeader("客厅音响 / 回音壁输出") }
+                        item {
+                            EmptyHint("已检测设备音频能力：${state.deviceAudioSummary}")
+                        }
+                        item {
+                            ToggleSettingRow(
+                                title = "HDMI 音频源码直通（杜比 / DTS）",
+                                description = "连接回音壁或功放时，将片源中的 Dolby Digital / DD+ / Atmos / DTS 原始音轨透传解码",
+                                enabled = state.audioPassthroughEnabled,
+                                modifier = Modifier.focusRequester(rightPaneFirstRequester),
+                                onToggle = viewModel::toggleAudioPassthrough
+                            )
+                        }
+                        item {
+                            ToggleSettingRow(
+                                title = "夜间人声增强",
+                                description = "提升人物对白清晰度、缓和爆炸等过大音量反差，适合客厅夜间观影",
+                                enabled = state.voiceEnhanceEnabled,
+                                onToggle = viewModel::toggleVoiceEnhance
+                            )
+                        }
+                    }
+
+                    SettingsCategory.HOME -> {
+                        item { SubHeader("首页板块开关（独立于手机端，含短剧开关）") }
+                        items(state.homeSections, key = { "sec_${it.id}" }) { sec ->
+                            val isFirst = sec.id == state.homeSections.firstOrNull()?.id
+                            ToggleSettingRow(
+                                title = sec.title,
+                                description = if (sec.id == "short_drama") "默认关闭，开启后将在电视首页展示短剧精选行" else "控制该板块是否在首页显示",
+                                enabled = sec.enabled,
+                                modifier = if (isFirst) Modifier.focusRequester(rightPaneFirstRequester) else Modifier,
+                                onToggle = { viewModel.toggleHomeSection(sec.id) }
+                            )
+                        }
+                    }
+
+                    SettingsCategory.MAINTENANCE -> {
+                        item { SubHeader("存储清理与版本更新") }
+                        item {
+                            ActionSettingRow(
+                                title = "清理缓存",
+                                description = "当前图片与临时缓存：${state.cacheSizeText}（清理不会删除影视源、追剧和观看历史）",
+                                buttonText = "立即清理",
+                                buttonModifier = Modifier.focusRequester(rightPaneFirstRequester),
+                                onClick = viewModel::clearCache
+                            )
+                        }
+                        item {
+                            ActionSettingRow(
+                                title = "检查新版本",
+                                description = "当前系统与版本：${state.deviceOsSummary}",
+                                buttonText = "检查更新",
+                                onClick = viewModel::checkUpdate
+                            )
+                        }
+                        state.pendingUpdate?.let { rel ->
+                            item {
+                                val label = state.downloadProgress?.let { "下载中 $it%" } ?: "立即安装 v${rel.versionName}"
+                                ActionSettingRow(
+                                    title = "发现新版本 v${rel.versionName}",
+                                    description = rel.releaseNotes.ifBlank { "点击右侧按钮应用内下载并调起安装" },
+                                    buttonText = label,
+                                    primary = true,
+                                    onClick = viewModel::installPendingUpdate
                                 )
                             }
                         }
                     }
                 }
-                Text("直播源选择（单选生效）", color = ReelColors.Dim, fontSize = 13.sp)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    item {
-                        TvActionButton(
-                            text = "TVBox 配置内置直播源",
-                            primary = state.activeLiveSourceId == null,
-                            onClick = { viewModel.selectLiveSource(null) }
-                        )
-                    }
-                    items(state.liveSources, key = { it.id }) { live ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            TvActionButton(
-                                text = live.name,
-                                primary = state.activeLiveSourceId == live.id,
-                                onClick = { viewModel.selectLiveSource(live.id) }
-                            )
-                            TvActionButton(
-                                text = "删",
-                                onClick = { viewModel.deleteLiveSource(live.id) }
-                            )
-                        }
-                    }
-                }
             }
         }
 
-        // 2. Startup & Live TV (Elder-friendly)
-        item {
-            SettingsCard("启动与电视直播（长辈习惯）") {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    TvActionButton(
-                        text = if (state.launchDirectlyToLive) "启动直达直播：已开启" else "启动直达直播：已关闭",
-                        primary = state.launchDirectlyToLive,
-                        onClick = viewModel::toggleLaunchDirectlyToLive
-                    )
-                    TvActionButton(
-                        text = if (state.liveChannelUpIsNext) "换台方向：上键下一台" else "换台方向：上键上一台",
-                        onClick = viewModel::toggleLiveChannelUpIsNext
-                    )
-                }
-            }
-        }
-
-        // 3. Audio & Soundbar (Dolby / DTS)
-        item {
-            SettingsCard("声音与回音壁（杜比 / DTS）") {
-                Text("当前设备音频能力：${state.deviceAudioSummary}", color = ReelColors.BodyText, fontSize = 14.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    TvActionButton(
-                        text = if (state.audioPassthroughEnabled) "HDMI 音频源码直通：开" else "HDMI 音频源码直通：关",
-                        primary = state.audioPassthroughEnabled,
-                        onClick = viewModel::toggleAudioPassthrough
-                    )
-                    TvActionButton(
-                        text = if (state.voiceEnhanceEnabled) "人声增强：开" else "人声增强：关",
-                        primary = state.voiceEnhanceEnabled,
-                        onClick = viewModel::toggleVoiceEnhance
-                    )
-                }
-            }
-        }
-
-        // 4. Home sections (TV-isolated, Short Drama off by default)
-        item {
-            SettingsCard("首页板块定制（含短剧开关，独立于手机端）") {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(state.homeSections, key = { it.id }) { sec ->
-                        TvActionButton(
-                            text = "${if (sec.enabled) "✓" else "✕"} ${sec.title}",
-                            primary = sec.enabled,
-                            onClick = { viewModel.toggleHomeSection(sec.id) }
-                        )
-                    }
-                }
-            }
-        }
-
-        // 5. About & Update
-        item {
-            SettingsCard("关于与更新") {
-                Text("系统环境：${state.deviceOsSummary}", color = ReelColors.Dim, fontSize = 14.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    TvActionButton(text = "检查新版本", onClick = viewModel::checkUpdate)
-                    state.pendingUpdate?.let { rel ->
-                        val label = state.downloadProgress?.let { "下载中 $it%" } ?: "立即安装 v${rel.versionName}"
-                        TvActionButton(
-                            text = label,
-                            primary = true,
-                            onClick = viewModel::installPendingUpdate
-                        )
-                    }
-                }
+        if (state.statusMessage.isNotBlank()) {
+            val isError = state.statusMessage.contains("失败") || state.statusMessage.contains("错误")
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = TvOverscanPadding.Vertical, start = 48.dp, end = 48.dp)
+                    .widthIn(max = 760.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xF5251E16))
+                    .border(1.5.dp, if (isError) ReelColors.LiveRed else ReelColors.Lamp, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 24.dp, vertical = 12.dp)
+            ) {
+                Text(
+                    text = state.statusMessage,
+                    color = if (isError) ReelColors.LiveRed else ReelColors.Lamp,
+                    fontFamily = TvFontFamily,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
@@ -200,25 +431,195 @@ fun TvSettingsScreen(
 }
 
 @Composable
-private fun SettingsCard(
-    title: String,
-    content: @Composable () -> Unit
-) {
-    Column(
+private fun SubHeader(text: String) {
+    Text(
+        text = text,
+        color = ReelColors.Lamp,
+        fontFamily = TvFontFamily,
+        fontSize = 16.sp,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(top = 4.dp)
+    )
+}
+
+@Composable
+private fun EmptyHint(text: String) {
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(ReelColors.Ink2)
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .border(1.dp, ReelColors.Line, RoundedCornerShape(10.dp))
+            .padding(20.dp)
     ) {
-        Text(
-            text = title,
-            color = ReelColors.Paper,
-            fontFamily = FontFamily.Serif,
-            fontWeight = FontWeight.Bold,
-            fontSize = 18.sp
+        Text(text = text, color = ReelColors.BodyText, fontFamily = TvFontFamily, fontSize = 16.sp)
+    }
+}
+
+@Composable
+private fun SourceRowCard(
+    title: String,
+    subtitle: String,
+    isActive: Boolean,
+    activateModifier: Modifier = Modifier,
+    onActivate: () -> Unit,
+    onDelete: (() -> Unit)?
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (isActive) Color(0xFF282117) else ReelColors.Ink2)
+            .border(
+                width = 1.dp,
+                color = if (isActive) ReelColors.Lamp.copy(alpha = 0.55f) else ReelColors.Line,
+                shape = RoundedCornerShape(10.dp)
+            )
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = title,
+                    color = ReelColors.Paper,
+                    fontFamily = TvFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 19.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (isActive) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(ReelColors.Lamp)
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text("使用中", color = Color(0xFF161008), fontFamily = TvFontFamily, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+            Text(
+                text = subtitle,
+                color = ReelColors.Dim,
+                fontFamily = TvFontFamily,
+                fontSize = 14.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        TvActionButton(
+            text = if (isActive) "已启用" else "启用",
+            primary = isActive,
+            modifier = activateModifier,
+            onClick = onActivate
         )
-        content()
+        if (onDelete != null) {
+            TvIconActionButton(
+                icon = Icons.Outlined.DeleteOutline,
+                contentDescription = "删除",
+                dangerOnFocus = true,
+                onClick = onDelete
+            )
+        }
+    }
+}
+
+@Composable
+private fun ToggleSettingRow(
+    title: String,
+    description: String,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onToggle: () -> Unit
+) {
+    TvFocusCard(
+        onClick = onToggle,
+        focusedScale = 1.02f,
+        containerColor = if (enabled) Color(0xFF261F16) else ReelColors.Ink2,
+        modifier = modifier.fillMaxWidth()
+    ) { isFocused ->
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 22.dp, vertical = 18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(
+                    text = title,
+                    color = if (isFocused) TvFocusFillColor else ReelColors.Paper,
+                    fontFamily = TvFontFamily,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = description,
+                    color = ReelColors.Dim,
+                    fontFamily = TvFontFamily,
+                    fontSize = 19.sp,
+                    lineHeight = 26.sp
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (enabled) ReelColors.Lamp else ReelColors.Ink3)
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = if (enabled) "已开启" else "已关闭",
+                    color = if (enabled) Color(0xFF161008) else ReelColors.Dim,
+                    fontFamily = TvFontFamily,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActionSettingRow(
+    title: String,
+    description: String,
+    buttonText: String,
+    primary: Boolean = false,
+    buttonModifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(ReelColors.Ink2)
+            .border(1.dp, ReelColors.Line, RoundedCornerShape(10.dp))
+            .padding(horizontal = 22.dp, vertical = 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(18.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(
+                text = title,
+                color = ReelColors.Paper,
+                fontFamily = TvFontFamily,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = description,
+                color = ReelColors.Dim,
+                fontFamily = TvFontFamily,
+                fontSize = 15.sp,
+                lineHeight = 22.sp
+            )
+        }
+        TvActionButton(text = buttonText, primary = primary, modifier = buttonModifier, onClick = onClick)
     }
 }

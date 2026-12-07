@@ -158,6 +158,7 @@ private fun TvVodPlayerContent(
     var passthroughEnabled by remember { mutableStateOf(true) }
     var voiceEnhanceEnabled by remember { mutableStateOf(false) }
     var audioBadge by remember { mutableStateOf("") }
+    var videoSpecBadge by remember { mutableStateOf("") }
     var audioTracks by remember { mutableStateOf<List<AudioTrackInfo>>(emptyList()) }
     var toastMsg by remember { mutableStateOf("正在解析播放地址...") }
     var positionMs by remember { mutableLongStateOf(0L) }
@@ -166,10 +167,21 @@ private fun TvVodPlayerContent(
     var outroSkipSec by remember { mutableIntStateOf(0) }
     var pausedSinceMs by remember { mutableLongStateOf(0L) }
     var showBurnInDimmer by remember { mutableStateOf(false) }
+    var nextEpCountdownSec by remember { mutableIntStateOf(-1) }
+    var nextEpDismissedForIndex by remember { mutableIntStateOf(-1) }
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
     var failoverState by remember { mutableStateOf(VodRouteFailoverState(0)) }
     var timeoutJob by remember { mutableStateOf<Job?>(null) }
     var lastBackMs by remember { mutableLongStateOf(0L) }
+    var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    // Auto-hide playback progress HUD after 5 seconds of remote inactivity while playing
+    LaunchedEffect(showHud, isPaused, panel, lastInteractionMs) {
+        if (showHud && !isPaused && panel == VodOverlayPanel.NONE) {
+            delay(5_000L)
+            showHud = false
+        }
+    }
 
     fun saveProgressNow() {
         val m = media ?: return
@@ -231,7 +243,9 @@ private fun TvVodPlayerContent(
                     showBurnInDimmer = false
                     audioTracks = controller.getAudioTracks()
                     audioBadge = controller.currentAudioBadge()
+                    videoSpecBadge = controller.currentVideoSpecBadge()
                     toastMsg = ""
+                    lastInteractionMs = System.currentTimeMillis()
                 },
                 onError = { err ->
                     timeoutJob?.cancel()
@@ -296,7 +310,7 @@ private fun TvVodPlayerContent(
         startPlayback(safeRoute, safeEp, resumeMs)
     }
 
-    // Progress poller + outro skip + 5-min OLED burn-in dimmer
+    // Progress poller + outro skip + Netflix next-episode countdown + 5-min OLED burn-in dimmer
     LaunchedEffect(Unit) {
         while (true) {
             delay(1_000L)
@@ -305,12 +319,18 @@ private fun TvVodPlayerContent(
             if (isPaused && pausedSinceMs > 0L && System.currentTimeMillis() - pausedSinceMs >= 5 * 60 * 1000L) {
                 showBurnInDimmer = true
             }
-            if (!isPaused && outroSkipSec > 0 && durationMs > 0L && (durationMs - positionMs) <= outroSkipSec * 1000L) {
-                val r = routes.getOrNull(routeIndex)
-                if (r != null && episodeIndex + 1 < r.episodes.size) {
-                    failoverState.reset()
-                    startPlayback(routeIndex, episodeIndex + 1, 0L)
-                }
+            val r = routes.getOrNull(routeIndex)
+            val hasNext = r != null && episodeIndex + 1 < r.episodes.size
+            val remainSec = if (durationMs > 0L) ((durationMs - positionMs).coerceAtLeast(0L) / 1000L).toInt() else Int.MAX_VALUE
+
+            if (!isPaused && hasNext && outroSkipSec > 0 && remainSec <= outroSkipSec) {
+                nextEpCountdownSec = -1
+                failoverState.reset()
+                startPlayback(routeIndex, episodeIndex + 1, 0L)
+            } else if (!isPaused && hasNext && durationMs > 60_000L && remainSec in 1..15 && nextEpDismissedForIndex != episodeIndex) {
+                nextEpCountdownSec = remainSec.coerceAtMost(8)
+            } else {
+                nextEpCountdownSec = -1
             }
         }
     }
@@ -327,6 +347,7 @@ private fun TvVodPlayerContent(
     LaunchedEffect(panel, isPaused, showBurnInDimmer, routeIndex, episodeIndex) {
         registerKeyHandler { event ->
             if (event.action != KeyEvent.ACTION_DOWN) return@registerKeyHandler false
+            lastInteractionMs = System.currentTimeMillis()
             if (showBurnInDimmer) {
                 showBurnInDimmer = false
                 pausedSinceMs = System.currentTimeMillis()
@@ -450,6 +471,7 @@ private fun TvVodPlayerContent(
                     )
                     Text(
                         text = listOfNotNull(
+                            videoSpecBadge.takeIf(String::isNotBlank),
                             audioBadge.takeIf(String::isNotBlank),
                             "${speed}x",
                             "下键选集换源 · 上键音效倍速"
@@ -614,6 +636,53 @@ private fun TvVodPlayerContent(
                                 }
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        // Netflix-style Next Episode countdown card in bottom-right corner
+        if (nextEpCountdownSec > 0 && panel == VodOverlayPanel.NONE) {
+            val nextEp = routes.getOrNull(routeIndex)?.episodes?.getOrNull(episodeIndex + 1)
+            if (nextEp != null) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(TvOverscanPadding.Content)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xEE1A1612))
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "${nextEpCountdownSec} 秒后自动连播下一集",
+                        color = ReelColors.Lamp,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = nextEp.name.ifBlank { "第 ${episodeIndex + 2} 集" },
+                        color = ReelColors.Paper,
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        TvActionButton(
+                            text = "立即播放",
+                            primary = true,
+                            onClick = {
+                                nextEpCountdownSec = -1
+                                failoverState.reset()
+                                startPlayback(routeIndex, episodeIndex + 1, 0L)
+                            }
+                        )
+                        TvActionButton(
+                            text = "取消",
+                            onClick = {
+                                nextEpDismissedForIndex = episodeIndex
+                                nextEpCountdownSec = -1
+                            }
+                        )
                     }
                 }
             }
