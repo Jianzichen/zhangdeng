@@ -35,7 +35,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,6 +46,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -101,6 +104,7 @@ fun TvHomeScreen(
     var showLanDialog by remember { mutableStateOf(false) }
     var longPressedHistory by remember { mutableStateOf<WatchHistory?>(null) }
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     val firstItemFocusRequester = remember { FocusRequester() }
     val restoreItemFocusRequester = remember { FocusRequester() }
 
@@ -156,6 +160,9 @@ fun TvHomeScreen(
         }
     }
 
+    val isCompactTv = LocalConfiguration.current.screenHeightDp <= 600
+    val heroStageHeight = if (isCompactTv) 236.dp else 304.dp
+    val emptyStageHeight = if (isCompactTv) 252.dp else 312.dp
     val stage = activeContinuePreview ?: defaultContinuePreview
     val showEmptyWelcome = !state.hasSource && state.continueWatching.isEmpty() && state.rows.isEmpty()
     val showHeroStage = state.continueWatching.isNotEmpty() && isContinueWatchingFocused && stage != null
@@ -257,11 +264,11 @@ fun TvHomeScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(if (showEmptyWelcome) 312.dp else 304.dp)
+                        .height(if (showEmptyWelcome) emptyStageHeight else heroStageHeight)
                         .padding(
                             start = 28.dp,
                             end = TvOverscanPadding.Horizontal,
-                            top = TvOverscanPadding.Vertical
+                            top = if (isCompactTv) 18.dp else TvOverscanPadding.Vertical
                         )
                 ) {
                     // Top-right minimal Apple TV toolbar: Refresh + QR + subtle clock
@@ -407,6 +414,9 @@ fun TvHomeScreen(
                                             onFocused = {
                                                 isContinueWatchingFocused = true
                                                 pendingContinuePreview = history.toStagePreview()
+                                                if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+                                                    scope.launch { listState.animateScrollToItem(0, 0) }
+                                                }
                                             },
                                             onClick = { onResumePlay(history) },
                                             onMenuClick = { longPressedHistory = history }
@@ -419,18 +429,59 @@ fun TvHomeScreen(
                 }
 
                 items(state.rows, key = { it.id }) { row ->
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        TvSectionTitle(
-                            title = row.title,
-                            modifier = Modifier.padding(start = 28.dp)
-                        )
+                    val rowIndex = state.rows.indexOf(row)
+                    val lazyItemIndex = (if (state.continueWatching.isNotEmpty()) 1 else 0) + rowIndex
+                    val showInlineToolbar = !showTopHeader && rowIndex == 0
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 28.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            TvSectionTitle(title = row.title)
+                            if (showInlineToolbar) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    if (isRefreshing || state.lanStatusMessage.isNotBlank()) {
+                                        Text(
+                                            text = state.lanStatusMessage.ifBlank { "正在刷新..." },
+                                            color = ReelColors.Lamp,
+                                            fontFamily = TvFontFamily,
+                                            fontSize = 18.sp
+                                        )
+                                    }
+                                    TvIconActionButton(
+                                        icon = Icons.Outlined.Refresh,
+                                        contentDescription = "刷新首页",
+                                        onClick = viewModel::manualRefresh
+                                    )
+                                    TvIconActionButton(
+                                        icon = Icons.Outlined.QrCode2,
+                                        contentDescription = "扫码导源",
+                                        onClick = { showLanDialog = true }
+                                    )
+                                    Text(
+                                        text = clockText,
+                                        color = ReelColors.Dim,
+                                        fontFamily = TvFontFamily,
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 22.sp,
+                                        modifier = Modifier.padding(start = 6.dp)
+                                    )
+                                }
+                            }
+                        }
                         LazyRow(
                             contentPadding = PaddingValues(start = 18.dp, end = 28.dp, top = 4.dp, bottom = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             items(row.items, key = { "${row.id}_${it.id}" }) { media ->
                                 val isFirstHomeItem = state.continueWatching.isEmpty() &&
-                                    row.id == state.rows.firstOrNull()?.id &&
+                                    rowIndex == 0 &&
                                     media.id == row.items.firstOrNull()?.id
                                 val isRestoreTarget = restoreMediaId != null && media.id == restoreMediaId
                                 var mod: Modifier = Modifier
@@ -440,7 +491,17 @@ fun TvHomeScreen(
                                     TvPosterCard(
                                         item = media,
                                         cardModifier = mod,
-                                        onFocused = { isContinueWatchingFocused = false },
+                                        onFocused = {
+                                            isContinueWatchingFocused = false
+                                            // Ensure the row's non-focusable section title ("热播剧集" etc.) always scrolls fully into view when pressing Up
+                                            if (rowIndex == 0 && state.continueWatching.isEmpty()) {
+                                                if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+                                                    scope.launch { listState.animateScrollToItem(0, 0) }
+                                                }
+                                            } else if (listState.firstVisibleItemIndex >= lazyItemIndex && listState.firstVisibleItemScrollOffset > 0) {
+                                                scope.launch { listState.animateScrollToItem(lazyItemIndex, 0) }
+                                            }
+                                        },
                                         onClick = {
                                             viewModel.cacheAndOpen(media)
                                             onOpenDetail(media.id)
@@ -565,6 +626,9 @@ private fun TvContinueWatchingCard(
     onClick: () -> Unit,
     onMenuClick: () -> Unit
 ) {
+    val isCompactTv = LocalConfiguration.current.screenHeightDp <= 600
+    val cardW = if (isCompactTv) 268.dp else 336.dp
+    val cardH = if (isCompactTv) 151.dp else 189.dp
     val hasWideBackdrop = !history.backdropUrl.isNullOrBlank()
     TvFocusCard(
         onClick = onClick,
@@ -573,8 +637,8 @@ private fun TvContinueWatchingCard(
         focusedScale = 1.05f,
         shape = RoundedCornerShape(11.dp),
         modifier = modifier
-            .width(336.dp)
-            .height(189.dp)
+            .width(cardW)
+            .height(cardH)
     ) { isFocused ->
         Box(modifier = Modifier.fillMaxSize()) {
             TvFilmPosterImage(
@@ -685,6 +749,12 @@ fun TvPosterCard(
     onLongClick: (() -> Unit)? = null,
     onMenuClick: (() -> Unit)? = null
 ) {
+    val isCompactTv = LocalConfiguration.current.screenHeightDp <= 600
+    val cardW = if (isCompactTv) 148.dp else 186.dp
+    val cardH = if (isCompactTv) 222.dp else 276.dp
+    val titleSp = if (isCompactTv) 18.sp else 21.sp
+    val metaSp = if (isCompactTv) 13.sp else 15.sp
+    val badgeSp = if (isCompactTv) 12.sp else 14.sp
     var cardFocused by remember { mutableStateOf(false) }
     val metaLine = remember(item.year, item.region, item.remarks) {
         listOfNotNull(
@@ -693,11 +763,12 @@ fun TvPosterCard(
             item.remarks.takeIf { it.isNotBlank() && item.primaryScore() != null }
         ).take(2).joinToString(" · ")
     }
-    // Apple TV / Infuse cinema gallery proportions: 186x276dp outer (180x270dp inner 2:3 poster + 3dp double-ring halo gap)
-    // Fits ~5.5 posters horizontally and 2 complete rows vertically on 1080p TVs.
+    // Responsive cinema gallery proportions:
+    // - 1280x720dp TVs: 186x276dp (~5.5 across x 2 rows)
+    // - 960x540dp high-DPI 4K projectors: 148x222dp (~5 across x 2 rows)
     Column(
-        modifier = modifier.width(186.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp)
+        modifier = modifier.width(cardW),
+        verticalArrangement = Arrangement.spacedBy(if (isCompactTv) 5.dp else 7.dp)
     ) {
         TvFocusCard(
             onClick = onClick,
@@ -707,8 +778,8 @@ fun TvPosterCard(
             onFocusState = { cardFocused = it },
             shape = RoundedCornerShape(11.dp),
             modifier = cardModifier
-                .width(186.dp)
-                .height(276.dp)
+                .width(cardW)
+                .height(cardH)
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
                 TvFilmPosterImage(
@@ -725,17 +796,17 @@ fun TvPosterCard(
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(8.dp)
+                            .padding(if (isCompactTv) 6.dp else 8.dp)
                             .clip(RoundedCornerShape(6.dp))
                             .background(Color(0xD916130F))
                             .border(0.8.dp, ReelColors.Lamp.copy(alpha = 0.42f), RoundedCornerShape(6.dp))
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                            .padding(horizontal = if (isCompactTv) 6.dp else 8.dp, vertical = 3.dp)
                     ) {
                         Text(
                             text = badge,
                             color = ReelColors.Lamp,
                             fontFamily = TvFontFamily,
-                            fontSize = 14.sp,
+                            fontSize = badgeSp,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -750,7 +821,7 @@ fun TvPosterCard(
                 text = item.title,
                 color = if (cardFocused) Color(0xFFF7DAA8) else ReelColors.Paper,
                 fontFamily = TvFontFamily,
-                fontSize = 21.sp,
+                fontSize = titleSp,
                 fontWeight = if (cardFocused) FontWeight.Bold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -760,7 +831,7 @@ fun TvPosterCard(
                     text = metaLine,
                     color = if (cardFocused) ReelColors.BodyText else ReelColors.Dim,
                     fontFamily = TvFontFamily,
-                    fontSize = 15.sp,
+                    fontSize = metaSp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

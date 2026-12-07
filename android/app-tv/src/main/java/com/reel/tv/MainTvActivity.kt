@@ -32,6 +32,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import kotlinx.coroutines.delay
 import com.reel.core.database.prefs.ReelPreferences
 import com.reel.core.designsystem.theme.ReelColors
@@ -82,9 +84,17 @@ class MainTvActivity : ComponentActivity() {
                 }
             }
         }
+        // Normalize logical canvas height to standard 720dp (1280x720dp on 16:9) across ALL TVs & 4K projectors.
+        // Fixes 320dpi/640dpi projectors (like JMGO) where Android defaults to 960x540dp and blows up every UI element by 1.33x.
+        val targetDensity = (resources.displayMetrics.heightPixels / 720f).coerceAtLeast(1.0f)
+        val tvNormalizedDensity = Density(density = targetDensity, fontScale = 1.0f)
+
         setContent {
             ReelTheme {
-                CompositionLocalProvider(LocalBringIntoViewSpec provides fastTvBringIntoView) {
+                CompositionLocalProvider(
+                    LocalDensity provides tvNormalizedDensity,
+                    LocalBringIntoViewSpec provides fastTvBringIntoView
+                ) {
                     TvAppRoot(
                         prefs = prefs,
                         registerScreenKeyHandler = { activeScreenKeyHandler = it },

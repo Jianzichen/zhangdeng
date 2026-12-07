@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -38,8 +39,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -93,19 +96,24 @@ class TvVodPlayerActivity : ComponentActivity() {
         val initialRoute = intent.getIntExtra(EXTRA_ROUTE_INDEX, 0)
         val initialEpisode = intent.getIntExtra(EXTRA_EPISODE_INDEX, 0)
 
+        val targetDensity = (resources.displayMetrics.heightPixels / 720f).coerceAtLeast(1.0f)
+        val tvNormalizedDensity = Density(density = targetDensity, fontScale = 1.0f)
+
         setContent {
             ReelTheme {
-                TvVodPlayerContent(
-                    mediaId = mediaId,
-                    initialRouteIndex = initialRoute,
-                    initialEpisodeIndex = initialEpisode,
-                    repo = repo,
-                    prefs = prefs,
-                    historyDao = historyDao,
-                    okHttpClient = okHttpClient,
-                    registerKeyHandler = { onKeyHandler = it },
-                    onExit = { finish() }
-                )
+                CompositionLocalProvider(LocalDensity provides tvNormalizedDensity) {
+                    TvVodPlayerContent(
+                        mediaId = mediaId,
+                        initialRouteIndex = initialRoute,
+                        initialEpisodeIndex = initialEpisode,
+                        repo = repo,
+                        prefs = prefs,
+                        historyDao = historyDao,
+                        okHttpClient = okHttpClient,
+                        registerKeyHandler = { onKeyHandler = it },
+                        onExit = { finish() }
+                    )
+                }
             }
         }
     }
