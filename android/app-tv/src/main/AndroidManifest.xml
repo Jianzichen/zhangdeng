@@ -25,6 +25,7 @@
 
         <activity
             android:name=".MainTvActivity"
+            android:banner="@drawable/tv_banner"
             android:exported="true"
             android:screenOrientation="landscape">
             <intent-filter>
