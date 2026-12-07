@@ -66,16 +66,24 @@ class MainTvActivity : ComponentActivity() {
     @OptIn(ExperimentalFoundationApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Normalize logical canvas height to standard 720dp (1280x720dp on 16:9) across ALL TVs & 4K projectors.
+        // Fixes 320dpi/640dpi projectors (like JMGO) where Android defaults to 960x540dp and blows up every UI element by 1.33x.
+        val targetDensity = (resources.displayMetrics.heightPixels / 720f).coerceAtLeast(1.0f)
+        val tvNormalizedDensity = Density(density = targetDensity, fontScale = 1.0f)
+
         val fastTvBringIntoView = object : BringIntoViewSpec {
             override val scrollAnimationSpec: AnimationSpec<Float> =
                 tween(durationMillis = 75, easing = LinearOutSlowInEasing)
 
-            // Reserve a safe leading/trailing margin so 1.05x-1.08x scaled focus rings NEVER clip
-            // against LazyRow/LazyColumn viewport edges when scrolling back to the first item.
+            // Reserve density-scaled leading/trailing margins so:
+            // 1. 1.05x-1.08x scaled focus rings NEVER clip against leading edges
+            // 2. Non-focusable poster titles + metadata (~60dp below the focusable poster box)
+            //    ALWAYS scroll completely into view above the bottom edge on 1080p & 4K screens.
             override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
-                val safeMargin = (containerSize * 0.045f).coerceIn(28f, 56f)
-                val leading = offset - safeMargin
-                val trailing = offset + size + safeMargin
+                val leadingMargin = (44f * targetDensity).coerceAtMost(containerSize * 0.12f)
+                val trailingMargin = (96f * targetDensity).coerceAtMost(containerSize * 0.18f)
+                val leading = offset - leadingMargin
+                val trailing = offset + size + trailingMargin
                 return when {
                     leading < 0f && trailing <= containerSize -> leading
                     trailing > containerSize && leading >= 0f -> trailing - containerSize
@@ -84,10 +92,6 @@ class MainTvActivity : ComponentActivity() {
                 }
             }
         }
-        // Normalize logical canvas height to standard 720dp (1280x720dp on 16:9) across ALL TVs & 4K projectors.
-        // Fixes 320dpi/640dpi projectors (like JMGO) where Android defaults to 960x540dp and blows up every UI element by 1.33x.
-        val targetDensity = (resources.displayMetrics.heightPixels / 720f).coerceAtLeast(1.0f)
-        val tvNormalizedDensity = Density(density = targetDensity, fontScale = 1.0f)
 
         setContent {
             ReelTheme {
