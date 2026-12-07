@@ -160,14 +160,20 @@ fun TvNavRail(
             contentAlignment = Alignment.Center
         ) {
             if (!isExpanded) {
-                Image(
-                    painter = painterResource(id = R.mipmap.ic_launcher),
-                    contentDescription = "掌灯 TV",
+                Box(
                     modifier = Modifier
                         .size(46.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .border(1.dp, ReelColors.Lamp.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
-                )
+                        .background(Color(0xFF211B14))
+                        .border(1.dp, ReelColors.Lamp.copy(alpha = 0.25f), RoundedCornerShape(12.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_launcher_foreground),
+                        contentDescription = "掌灯 TV",
+                        modifier = Modifier.size(46.dp)
+                    )
+                }
             } else {
                 Row(
                     verticalAlignment = Alignment.Bottom,
