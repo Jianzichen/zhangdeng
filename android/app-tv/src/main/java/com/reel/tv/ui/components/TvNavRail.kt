@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -143,19 +144,19 @@ fun TvNavRail(
                 }
             }
             .padding(
-                top = TvOverscanPadding.Vertical,
-                bottom = TvOverscanPadding.Vertical,
+                top = 20.dp,
+                bottom = 20.dp,
                 // Slight visual right-centering offset when collapsed so logo & icons sit dead-center inside visible rail
                 start = if (isExpanded) 14.dp else 18.dp,
                 end = if (isExpanded) 14.dp else 10.dp
             ),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(64.dp),
+                .height(54.dp),
             contentAlignment = Alignment.Center
         ) {
             if (!isExpanded) {
@@ -163,9 +164,9 @@ fun TvNavRail(
                     painter = painterResource(id = R.mipmap.ic_launcher),
                     contentDescription = "掌灯 TV",
                     modifier = Modifier
-                        .size(50.dp)
-                        .clip(RoundedCornerShape(13.dp))
-                        .border(1.dp, ReelColors.Lamp.copy(alpha = 0.25f), RoundedCornerShape(13.dp))
+                        .size(46.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(1.dp, ReelColors.Lamp.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
                 )
             } else {
                 Row(
@@ -177,7 +178,7 @@ fun TvNavRail(
                         color = ReelColors.Lamp,
                         fontFamily = TvSerifFontFamily,
                         fontWeight = FontWeight.Black,
-                        fontSize = 42.sp,
+                        fontSize = 38.sp,
                         letterSpacing = 2.sp
                     )
                     Spacer(Modifier.width(6.dp))
@@ -186,14 +187,14 @@ fun TvNavRail(
                         color = ReelColors.Dim,
                         fontFamily = TvFontFamily,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 20.sp,
-                        modifier = Modifier.padding(bottom = 6.dp)
+                        fontSize = 18.sp,
+                        modifier = Modifier.padding(bottom = 5.dp)
                     )
                 }
             }
         }
 
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(2.dp))
 
         TvDestination.entries.forEach { dest ->
             val isSelected = dest == selected
@@ -232,7 +233,7 @@ fun TvNavRail(
                     }
                     .onFocusChanged { if (it.isFocused) focusedDest = dest }
                     .focusable(interactionSource = interaction)
-                    .padding(horizontal = if (isExpanded) 18.dp else 0.dp, vertical = 14.dp)
+                    .padding(horizontal = if (isExpanded) 18.dp else 0.dp, vertical = 11.dp)
             ) {
                 Icon(
                     imageVector = dest.icon,
@@ -242,7 +243,7 @@ fun TvNavRail(
                         isSelected -> ReelColors.Lamp
                         else -> ReelColors.Dim
                     },
-                    modifier = Modifier.size(32.dp)
+                    modifier = Modifier.requiredSize(30.dp)
                 )
                 if (isExpanded) {
                     Spacer(Modifier.width(16.dp))
