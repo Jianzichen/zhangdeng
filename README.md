@@ -6,7 +6,7 @@
 
 <p align="center">
   静候好片，为你掌一盏放映灯。<br/>
-  一款极简暗调、纯净无广告的原生 Android 影视播放器（Kotlin + Jetpack Compose + Media3）。
+  一款极简暗调、纯净无广告的原生 Android 影视播放器，提供手机 / 平板版与 TV 大屏版（Kotlin + Jetpack Compose + Media3）。
 </p>
 
 <p align="center">
@@ -16,22 +16,26 @@
   <a href="https://github.com/Jianzichen/zhangdeng/releases">
     <img src="https://img.shields.io/github/downloads/Jianzichen/zhangdeng/total?label=%E6%80%BB%E4%B8%8B%E8%BD%BD%E6%AC%A1%E6%95%B0&color=E9B872&labelColor=16130F&style=flat-square" alt="总下载次数" />
   </a>
-  <img src="https://img.shields.io/badge/Android-8.0%2B-E9B872?labelColor=16130F&style=flat-square" alt="Android 8.0+" />
+  <img src="https://img.shields.io/badge/Phone%20%2F%20Pad-Android%208.0%2B-E9B872?labelColor=16130F&style=flat-square" alt="Phone Android 8.0+" />
+  <img src="https://img.shields.io/badge/TV%20%2F%20%E6%8A%95%E5%BD%B1%20%2F%20%E8%93%9D%E5%85%89%E6%9C%BA-Android%205.0%2B-E9B872?labelColor=16130F&style=flat-square" alt="TV Android 5.0+" />
 </p>
 
 ---
 
 ## 下载安装
 
-- **直接下载最新 APK（v0.2.2）**：[zhangdeng-v0.2.2-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/v0.2.2/zhangdeng-v0.2.2-release.apk)
+- **手机 / 平板版最新 APK（v0.2.2）**：[zhangdeng-v0.2.2-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/v0.2.2/zhangdeng-v0.2.2-release.apk)（Android 8.0+）
+- **TV 大屏版（v0.1.0）**：支持 Android 5.0 及以上智能电视、4K 投影仪、蓝光播放机与运营商机顶盒（详见下方构建方式或 [GitHub Releases](https://github.com/Jianzichen/zhangdeng/releases)）
 - **全部历史版本与更新日志**：[GitHub Releases](https://github.com/Jianzichen/zhangdeng/releases/latest)
 
-> 系统要求：Android 8.0 及以上。安装后可在 **「我的 → 右上角设置 → 关于 → 检查更新」** 一键检测新版本。
+> 手机 / 平板端安装后可在 **「我的 → 右上角设置 → 关于 → 检查更新」** 一键检测新版本；TV 端可在 **「设置 → 缓存与更新 → 检查新版本」** 检测更新。
 
 ## 免责声明
-**掌灯为纯壳本地播放器工具，不内置、不提供、不托管任何影视片源或内容。** 所有影视源配置均由用户自行导入，请确保所导入的外部配置来源合法合规。
+**掌灯为纯壳本地播放器工具，不内置、不提供、不托管任何影视片源或内容。** 所有影视源与直播源配置均由用户自行导入，请确保所导入的外部配置来源合法合规。
 
 ## 核心特性
+
+### 手机 / 平板版（`:app-phone`）
 - **纯净无广告**：无开屏广告、无弹窗、无强制登录，冷启动直达内容。
 - **多方式导入源**：支持标准 JSON / MacCMS 影视源配置，提供剪贴板智能识别、离线竖屏扫码、本地文件导入。
 - **首页高度自定义**：支持热播剧集、热播电影、动漫、少儿、短剧、全球热门（TMDB 优先 + 豆瓣免 Key 兜底），自由开关与调整板块顺序。
@@ -41,13 +45,26 @@
   - 短剧默认竖屏 / 正片默认横屏 + 顶部一键切换横竖屏
   - 画中画（PiP）、断点续播、DLNA 客厅投屏、HLS（m3u8）离线缓存
 - **追剧与历史**：支持「我追的剧」更新检测与系统通知提醒、「观看历史」全量管理。
+- **手机端连接 TV**：在「我的 → 设置 → 连接掌灯 TV」中扫码配对局域网内的掌灯 TV，支持一键将手机端影视源同步至电视。
+
+### TV 大屏版（`:app-tv`）
+- **客厅画廊与遥控器交互**：专为 10 英尺大屏设计的 2:3 高清海报墙、双环聚焦光晕与覆盖式左侧导航栏；内置全局 720dp 逻辑密度归一化，自动适配 1080p 电视与高 DPI 4K 投影仪（如坚果等），不放大、不裁切。
+- **手机扫码免输入控制台**：内置局域网轻量控制台，手机浏览器或掌灯手机 App 扫码即可远程增删切换 TV 影视源/直播源、调整全部设置项、开关首页板块、清理缓存与远程搜片。
+- **电视直播与长辈模式**：支持独立 M3U / TXT / TVBox JSON 直播源管理、GB18030 自动转码与本地容灾缓存；热复用 `ExoPlayer` + IPv4 优先 DNS + 相邻台预热实现极速换台，支持 0–9 数字键直达与开机直达电视直播。
+- **硬件自适应三档分级**：自动识别蓝光旗舰播放机 / 标准智能电视 / 1GB 轻量机顶盒，动态调节缓冲与海报色彩精度（`ARGB_8888` / `RGB_565`）；兼容 Android 5.0–15 老旧设备 TLS 与 HDMI 杜比 / DTS 源码直通保护。
 
 ## 目录结构
-- `android/`：原生 Android 客户端源码（`:app-phone` + `:core:*` 多模块架构）
+- `android/`：原生 Android 客户端源码（`:app-phone` 手机/平板端 + `:app-tv` 电视/投影端 + `:core:*` 共用底层多模块架构）
 - `assets/`：掌灯矢量图标（SVG）
-- `docs/`：产品与宣传文案
+- `docs/`：产品与品牌规范文档
 
 ## 更新日志
+
+### TV 版 v0.1.0（2026-12-07）
+- **掌灯 TV 大屏版首发**：独立 `:app-tv` 模块（`minSdk = 21`，兼容 Android 5.0–15），与手机端共用 `:core:*` 解析与播放底层，同时严格隔离两端配置与构建。
+- **大屏全流程体验**：涵盖首页（继续观看动态舞台 + 多行海报墙）、电视直播、片库、拼音首字母搜索、追剧与历史、详情选集换源、全屏遥控播放器（5s 播控隐藏 / 15s 下一集倒计时 / 5m 暂停防烧屏）与 5 分组设置页。
+- **手机扫码联动**：新增局域网控制台与手机端「连接掌灯 TV」原生配对页，支持手机源一键推到电视。
+- **多设备实机调优**：已完成开博尔 4K 蓝光机（Android 6.0.1 API 23）与坚果 4K 投影仪（Android 11 API 30）实机联调，修复旧系统 TLS/字幕字体、高 DPI 投影仪缩放比例、桌面图标锯齿及 Type-3 爬虫 R8 保留规则。
 
 ### v0.2.2（2026-12-06）
 - **平板 / Pad 全面兼容**：支持华为 MatePad / 小米平板 / 三星 Tab 等平板原生全屏与多窗，`≥600dp` 宽屏自动切换为左侧 `NavigationRail` 导航栏、多列海报墙及居中限宽详情/设置页；播放器与扫码页顺应平板自然方向。
@@ -70,6 +87,13 @@
 ## 构建方式
 ```bash
 cd android
+
+# 手机 / 平板版 Release APK
 ./gradlew :app-phone:assembleRelease
+
+# TV 大屏版 Release APK
+./gradlew :app-tv:assembleRelease
 ```
-输出 APK 位于 `android/app-phone/build/outputs/apk/release/zhangdeng-v0.2.2-release.apk`。
+输出 APK 分别位于：
+- 手机 / 平板版：`android/app-phone/build/outputs/apk/release/zhangdeng-v0.2.2-release.apk`
+- TV 大屏版：`android/app-tv/build/outputs/apk/release/zhangdeng-tv-v0.1.0-release.apk`
