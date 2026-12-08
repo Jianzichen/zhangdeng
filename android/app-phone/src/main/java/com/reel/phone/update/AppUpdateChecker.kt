@@ -61,7 +61,10 @@ class AppUpdateChecker @Inject constructor(
             if (assets != null) {
                 for (i in 0 until assets.length()) {
                     val a = assets.optJSONObject(i) ?: continue
-                    if (a.optString("name", "").endsWith(".apk", ignoreCase = true)) {
+                    val name = a.optString("name", "")
+                    if (!name.startsWith("zhangdeng-tv-", ignoreCase = true) &&
+                        name.endsWith(".apk", ignoreCase = true)
+                    ) {
                         val dl = a.optString("browser_download_url", "")
                         if (dl.isNotBlank()) {
                             apkUrl = dl

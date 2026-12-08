@@ -24,8 +24,8 @@
 
 ## 下载安装
 
-- **手机 / 平板版最新 APK（v0.2.2）**：[zhangdeng-v0.2.2-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/v0.2.2/zhangdeng-v0.2.2-release.apk)（Android 8.0+）
-- **TV 大屏版（v0.1.0）**：支持 Android 5.0 及以上智能电视、4K 投影仪、蓝光播放机与运营商机顶盒（详见下方构建方式或 [GitHub Releases](https://github.com/Jianzichen/zhangdeng/releases)）
+- **手机 / 平板版最新 APK（v0.2.3）**：[zhangdeng-v0.2.3-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/v0.2.3/zhangdeng-v0.2.3-release.apk)（Android 8.0+）
+- **TV 大屏版最新 APK（v0.1.1）**：[zhangdeng-tv-v0.1.1-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/tv-v0.1.1/zhangdeng-tv-v0.1.1-release.apk)（Android 5.0+，兼容智能电视、4K 投影仪、蓝光机与机顶盒）
 - **全部历史版本与更新日志**：[GitHub Releases](https://github.com/Jianzichen/zhangdeng/releases/latest)
 
 > 手机 / 平板端安装后可在 **「我的 → 右上角设置 → 关于 → 检查更新」** 一键检测新版本；TV 端可在 **「设置 → 缓存与更新 → 检查新版本」** 检测更新。
@@ -58,6 +58,17 @@
 - `assets/`：掌灯矢量图标（SVG）
 
 ## 更新日志
+
+### 手机 / 平板版 v0.2.3（2026-12-08）
+- **新增「连接掌灯 TV」**：在「我的 → 设置 → 连接掌灯 TV」中支持手机 / Pad 扫码配对局域网内的掌灯 TV，并一键将手机/Pad 已有影视源同步推送至电视。
+- **Pad 端「继续观看」背景清晰化**：高清化 TMDB / 豆瓣 / 爱奇艺背景图；宽屏设备仅有竖版海报时改用暖黑琥珀柔光底 + 右侧高清未畸变海报渐变，彻底消除拉伸发糊。
+- **隐藏第三方爬虫注入浮条**：新增 `SpiderOverlaySilencer` 静默隐藏部分第三方 Type-3 爬虫 JAR 启动时强行插入顶部的蓝青色「正在初始化本地代理」发光条。
+- **短剧动漫净化**：修复长篇连载国漫因集数较多被误归为短剧的问题，过滤混入短剧的《吞噬星空》《仙逆》《完美世界》等热门国漫与动画。
+- **检查更新隔离**：排除 `zhangdeng-tv-*.apk` 附件，确保手机/Pad 与 TV 版双端在线检查更新互不干扰。
+
+### TV 版 v0.1.1（2026-12-08）
+- **隐藏第三方爬虫注入浮条**：同步接入 `SpiderOverlaySilencer`，屏蔽第三方 Type-3 爬虫初始化时插入顶部的蓝青色发光条。
+- **短剧动漫净化**：同步升级分类过滤规则，避免长篇国漫混入短剧板块。
 
 ### TV 版 v0.1.0（2026-12-07）
 - **掌灯 TV 大屏版首发**：独立 `:app-tv` 模块（`minSdk = 21`，兼容 Android 5.0–15），与手机端共用 `:core:*` 解析与播放底层，同时严格隔离两端配置与构建。
@@ -94,5 +105,5 @@ cd android
 ./gradlew :app-tv:assembleRelease
 ```
 输出 APK 分别位于：
-- 手机 / 平板版：`android/app-phone/build/outputs/apk/release/zhangdeng-v0.2.2-release.apk`
-- TV 大屏版：`android/app-tv/build/outputs/apk/release/zhangdeng-tv-v0.1.0-release.apk`
+- 手机 / 平板版：`android/app-phone/build/outputs/apk/release/zhangdeng-v0.2.3-release.apk`
+- TV 大屏版：`android/app-tv/build/outputs/apk/release/zhangdeng-tv-v0.1.1-release.apk`
