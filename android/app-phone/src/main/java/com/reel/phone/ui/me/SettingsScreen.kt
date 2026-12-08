@@ -53,6 +53,7 @@ data class SettingsUiState(
     val enabledHomeSectionCount: Int = 9,
     val cacheSizeText: String = "0 MB",
     val checkingUpdate: Boolean = false,
+    val downloadProgress: Int? = null,
     val updateStatusText: String? = null,
     val availableUpdate: AppUpdateInfo? = null,
     val message: String? = null
@@ -67,6 +68,7 @@ class SettingsViewModel @Inject constructor(
 ) : ViewModel() {
     private val _cacheSizeText = MutableStateFlow("计算中…")
     private val _checkingUpdate = MutableStateFlow(false)
+    private val _downloadProgress = MutableStateFlow<Int?>(null)
     private val _updateStatusText = MutableStateFlow<String?>(null)
     private val _availableUpdate = MutableStateFlow<AppUpdateInfo?>(null)
     private val _message = MutableStateFlow<String?>(null)
@@ -75,9 +77,9 @@ class SettingsViewModel @Inject constructor(
         repository.observeSourceConfigs(),
         combine(prefs.tmdbApiKey, repository.observeHomeSectionPrefs()) { key, homePrefs -> key to homePrefs },
         _cacheSizeText,
-        combine(_checkingUpdate, _availableUpdate) { checking, upd -> checking to upd },
+        combine(_checkingUpdate, _availableUpdate, _downloadProgress) { checking, upd, prog -> Triple(checking, upd, prog) },
         combine(_updateStatusText, _message) { u, m -> u to m }
-    ) { cfgs, (tmdbKey, homePrefs), cacheText, (checking, upd), (updateText, msg) ->
+    ) { cfgs, (tmdbKey, homePrefs), cacheText, (checking, upd, prog), (updateText, msg) ->
         val enabled = cfgs.filter { it.isActive }
         val activeSummary = when {
             enabled.isEmpty() -> "未导入"
@@ -90,6 +92,7 @@ class SettingsViewModel @Inject constructor(
             enabledHomeSectionCount = homePrefs.count { it.enabled },
             cacheSizeText = cacheText,
             checkingUpdate = checking,
+            downloadProgress = prog,
             updateStatusText = updateText,
             availableUpdate = upd,
             message = msg
@@ -145,7 +148,30 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun downloadAndInstallUpdate(context: Context) {
+        val upd = _availableUpdate.value ?: return
+        if (_downloadProgress.value != null) return
+        viewModelScope.launch {
+            _downloadProgress.value = 0
+            _updateStatusText.value = "正在应用内下载 v${upd.latestVersion}…"
+            updateChecker.downloadAndInstall(context, upd) { pct ->
+                _downloadProgress.value = pct
+                _updateStatusText.value = if (pct >= 100) {
+                    "下载完成，正在调起系统安装…"
+                } else {
+                    "应用内下载中 $pct%…"
+                }
+            }.onSuccess {
+                _downloadProgress.value = null
+            }.onFailure { err ->
+                _downloadProgress.value = null
+                _updateStatusText.value = "下载失败：${err.message ?: "网络异常"}"
+            }
+        }
+    }
+
     fun resetUpdateStatus() {
+        if (_downloadProgress.value != null) return
         _updateStatusText.value = null
         _availableUpdate.value = null
     }
@@ -319,6 +345,14 @@ fun SettingsScreen(
                             )
                         }
                     }
+                    state.downloadProgress?.let { pct ->
+                        LinearProgressIndicator(
+                            progress = { (pct / 100f).coerceIn(0f, 1f) },
+                            color = ReelColors.Lamp,
+                            trackColor = ReelColors.Ink3,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                     state.availableUpdate?.let { upd ->
                         if (upd.releaseNotes.isNotBlank()) {
                             Text(
@@ -333,15 +367,17 @@ fun SettingsScreen(
             },
             confirmButton = {
                 val upd = state.availableUpdate
+                val isDownloading = state.downloadProgress != null
                 if (upd != null) {
                     TextButton(
-                        onClick = {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(upd.downloadUrl)))
-                            }
-                        }
+                        enabled = !isDownloading,
+                        onClick = { viewModel.downloadAndInstallUpdate(context) }
                     ) {
-                        Text("下载 v${upd.latestVersion}", color = ReelColors.Lamp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = state.downloadProgress?.let { "下载中 $it%" } ?: "立即更新 v${upd.latestVersion}",
+                            color = ReelColors.Lamp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 } else {
                     TextButton(
@@ -357,7 +393,10 @@ fun SettingsScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showAboutDialog = false }) {
+                TextButton(
+                    enabled = state.downloadProgress == null,
+                    onClick = { showAboutDialog = false }
+                ) {
                     Text("关闭", color = ReelColors.Dim)
                 }
             }

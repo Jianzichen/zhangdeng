@@ -24,7 +24,7 @@
 
 ## 下载安装
 
-- **手机 / 平板版最新 APK（v0.2.3）**：[zhangdeng-v0.2.3-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/v0.2.3/zhangdeng-v0.2.3-release.apk)（Android 8.0+）
+- **手机 / 平板版最新 APK（v0.2.4）**：[zhangdeng-v0.2.4-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/v0.2.4/zhangdeng-v0.2.4-release.apk)（Android 8.0+）
 - **TV 大屏版最新 APK（v0.1.1）**：[zhangdeng-tv-v0.1.1-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/tv-v0.1.1/zhangdeng-tv-v0.1.1-release.apk)（Android 5.0+，兼容智能电视、4K 投影仪、蓝光机与机顶盒）
 - **全部历史版本与更新日志**：[GitHub Releases](https://github.com/Jianzichen/zhangdeng/releases/latest)
 
@@ -58,6 +58,10 @@
 - `assets/`：掌灯矢量图标（SVG）
 
 ## 更新日志
+
+### 手机 / 平板版 v0.2.4（2026-12-08）
+- **应用内一键下载安装更新**：点击「立即更新」不再跳转浏览器打开 GitHub，直接在应用内显示实时下载进度条（内置 GitHub 国内镜像自动加速兜底），下载完成后通过 `FileProvider` 直接调起系统安装器。
+- **全列表防串包检查更新**：升级为扫描最近 15 条 Release 并自动跳过 `tv-*` 标签与 TV 安装包，即使 TV 版标为 Latest 也不会影响手机/Pad 端检查更新。
 
 ### 手机 / 平板版 v0.2.3（2026-12-08）
 - **新增「连接掌灯 TV」**：在「我的 → 设置 → 连接掌灯 TV」中支持手机 / Pad 扫码配对局域网内的掌灯 TV，并一键将手机/Pad 已有影视源同步推送至电视。
@@ -105,5 +109,5 @@ cd android
 ./gradlew :app-tv:assembleRelease
 ```
 输出 APK 分别位于：
-- 手机 / 平板版：`android/app-phone/build/outputs/apk/release/zhangdeng-v0.2.3-release.apk`
+- 手机 / 平板版：`android/app-phone/build/outputs/apk/release/zhangdeng-v0.2.4-release.apk`
 - TV 大屏版：`android/app-tv/build/outputs/apk/release/zhangdeng-tv-v0.1.1-release.apk`

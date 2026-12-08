@@ -13,10 +13,14 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import kotlinx.coroutines.launch
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -79,6 +83,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             ReelTheme {
                 var pendingUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+                var downloadProgress by remember { mutableStateOf<Int?>(null) }
+                var downloadError by remember { mutableStateOf<String?>(null) }
+                val updateScope = rememberCoroutineScope()
 
                 // Silent startup update check (once per cold launch, no spinner/error on failure)
                 LaunchedEffect(Unit) {
@@ -91,8 +98,14 @@ class MainActivity : ComponentActivity() {
                 ReelNavHost()
 
                 pendingUpdate?.let { upd ->
+                    val isDownloading = downloadProgress != null
                     AlertDialog(
-                        onDismissRequest = { pendingUpdate = null },
+                        onDismissRequest = {
+                            if (!isDownloading) {
+                                pendingUpdate = null
+                                downloadError = null
+                            }
+                        },
                         containerColor = ReelColors.Ink2,
                         title = {
                             Text(
@@ -117,21 +130,76 @@ class MainActivity : ComponentActivity() {
                                         lineHeight = 19.sp
                                     )
                                 }
+                                downloadProgress?.let { pct ->
+                                    LinearProgressIndicator(
+                                        progress = { (pct / 100f).coerceIn(0f, 1f) },
+                                        color = ReelColors.Lamp,
+                                        trackColor = ReelColors.Ink3,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Text(
+                                        text = if (pct >= 100) "下载完成，正在调起系统安装…" else "应用内下载中 $pct%…",
+                                        fontSize = 12.sp,
+                                        color = ReelColors.Lamp
+                                    )
+                                }
+                                downloadError?.let { err ->
+                                    Text(
+                                        text = "下载失败：$err",
+                                        fontSize = 12.sp,
+                                        color = androidx.compose.ui.graphics.Color(0xFFE2614B)
+                                    )
+                                }
                             }
                         },
                         confirmButton = {
-                            TextButton(onClick = {
-                                runCatching {
-                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(upd.downloadUrl)))
+                            TextButton(
+                                enabled = !isDownloading,
+                                onClick = {
+                                    downloadError = null
+                                    downloadProgress = 0
+                                    updateScope.launch {
+                                        updateChecker.downloadAndInstall(this@MainActivity, upd) { pct ->
+                                            downloadProgress = pct
+                                        }.onSuccess {
+                                            downloadProgress = null
+                                            pendingUpdate = null
+                                        }.onFailure { err ->
+                                            downloadProgress = null
+                                            downloadError = err.message ?: "网络异常"
+                                        }
+                                    }
                                 }
-                                pendingUpdate = null
-                            }) {
-                                Text("立即更新", color = ReelColors.Lamp, fontWeight = FontWeight.Bold)
+                            ) {
+                                Text(
+                                    text = downloadProgress?.let { "下载中 $it%" }
+                                        ?: if (downloadError != null) "重试下载" else "立即更新",
+                                    color = ReelColors.Lamp,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         },
                         dismissButton = {
-                            TextButton(onClick = { pendingUpdate = null }) {
-                                Text("暂不更新", color = ReelColors.Dim)
+                            if (downloadError != null && !isDownloading) {
+                                TextButton(onClick = {
+                                    runCatching {
+                                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(upd.downloadUrl)))
+                                    }
+                                    pendingUpdate = null
+                                    downloadError = null
+                                }) {
+                                    Text("浏览器下载", color = ReelColors.Dim)
+                                }
+                            } else {
+                                TextButton(
+                                    enabled = !isDownloading,
+                                    onClick = {
+                                        pendingUpdate = null
+                                        downloadError = null
+                                    }
+                                ) {
+                                    Text("暂不更新", color = ReelColors.Dim)
+                                }
                             }
                         }
                     )
