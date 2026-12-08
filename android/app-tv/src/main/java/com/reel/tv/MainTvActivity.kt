@@ -38,6 +38,7 @@ import kotlinx.coroutines.delay
 import com.reel.core.database.prefs.ReelPreferences
 import com.reel.core.designsystem.theme.ReelColors
 import com.reel.core.designsystem.theme.ReelTheme
+import com.reel.core.source.spider.SpiderOverlaySilencer
 import com.reel.tv.player.TvVodPlayerActivity
 import com.reel.tv.ui.components.TvDestination
 import com.reel.tv.ui.components.TvNavRail
@@ -110,6 +111,7 @@ class MainTvActivity : ComponentActivity() {
                 }
             }
         }
+        SpiderOverlaySilencer.attach(this)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

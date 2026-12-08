@@ -9,7 +9,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import coil3.compose.AsyncImage
+import coil3.network.NetworkHeaders
+import coil3.network.httpHeaders
+import coil3.request.CachePolicy
+import coil3.request.ImageRequest
+import coil3.request.crossfade
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
@@ -231,31 +238,112 @@ fun HomeScreen(
                     }
                 }
             }
-            val activeBackdrop = state.continueWatching.getOrNull(activeCwIndex)?.let { it.backdropUrl ?: it.posterUrl }
+            val activeCw = state.continueWatching.getOrNull(activeCwIndex)
+            val isWideScreen = LocalConfiguration.current.screenWidthDp >= 600
+            val context = LocalContext.current
+            val hasWideBackdrop = !activeCw?.backdropUrl.isNullOrBlank()
+            val rawHeroUrl = if (hasWideBackdrop) activeCw?.backdropUrl else activeCw?.posterUrl
+            val heroImageRequest = remember(rawHeroUrl, hasWideBackdrop, isWideScreen) {
+                if (rawHeroUrl.isNullOrBlank()) {
+                    null
+                } else {
+                    val upgraded = upgradeHomeHeroUrl(rawHeroUrl)
+                    val headers = NetworkHeaders.Builder().apply {
+                        add("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
+                        if (upgraded.contains("doubanio.com", ignoreCase = true)) {
+                            add("Referer", "https://movie.douban.com/")
+                        }
+                    }.build()
+                    val (reqW, reqH) = if (hasWideBackdrop) 1600 to 900 else 720 to 1080
+                    ImageRequest.Builder(context)
+                        .data(upgraded)
+                        .size(reqW, reqH)
+                        .crossfade(true)
+                        .httpHeaders(headers)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .build()
+                }
+            }
 
             Box(modifier = Modifier.fillMaxWidth()) {
-                if (!activeBackdrop.isNullOrBlank()) {
-                    AsyncImage(
-                        model = activeBackdrop,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        alpha = 0.52f,
-                        modifier = Modifier.matchParentSize()
-                    )
-                    Box(
-                        modifier = Modifier
-                            .matchParentSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    colorStops = arrayOf(
-                                        0.0f to Color(0x6616130F),
-                                        0.35f to Color(0x5516130F),
-                                        0.78f to Color(0xCC16130F),
+                if (heroImageRequest != null) {
+                    if (hasWideBackdrop || !isWideScreen) {
+                        AsyncImage(
+                            model = heroImageRequest,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            alignment = if (hasWideBackdrop) Alignment.Center else Alignment.TopCenter,
+                            alpha = if (hasWideBackdrop) 0.56f else 0.52f,
+                            modifier = Modifier.matchParentSize()
+                        )
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        colorStops = arrayOf(
+                                            0.0f to Color(0x6616130F),
+                                            0.35f to Color(0x5516130F),
+                                            0.78f to Color(0xCC16130F),
+                                            1.0f to ReelColors.Ink
+                                        )
+                                    )
+                                )
+                        )
+                    } else {
+                        // Wide Pad / foldable with only a vertical 2:3 poster:
+                        // Never stretch a low-res vertical poster across a 2560px landscape banner.
+                        // Instead render a warm cinema ambient glow + crisp right-anchored HD poster art.
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .background(
+                                    Brush.radialGradient(
+                                        0.0f to Color(0x33E9B872),
+                                        0.55f to Color(0xFF211A13),
                                         1.0f to ReelColors.Ink
                                     )
                                 )
+                        )
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .fillMaxHeight()
+                                .width(320.dp)
+                        ) {
+                            AsyncImage(
+                                model = heroImageRequest,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                alignment = Alignment.TopCenter,
+                                alpha = 0.68f,
+                                modifier = Modifier.fillMaxSize()
                             )
-                    )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            0.0f to ReelColors.Ink,
+                                            0.45f to Color(0x7716130F),
+                                            1.0f to Color(0x1816130F)
+                                        )
+                                    )
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        0.0f to Color(0x4416130F),
+                                        0.68f to Color(0x6616130F),
+                                        1.0f to ReelColors.Ink
+                                    )
+                                )
+                        )
+                    }
                 }
 
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -640,5 +728,25 @@ fun HomeScreen(
                 }
             }
         }
+    }
+}
+
+private fun upgradeHomeHeroUrl(raw: String): String {
+    val lower = raw.lowercase()
+    return when {
+        lower.contains("doubanio.com") -> raw
+            .replace("/view/photo/s_ratio_poster/", "/view/photo/l_ratio_poster/")
+            .replace("/view/photo/m_ratio_poster/", "/view/photo/l_ratio_poster/")
+        lower.contains("image.tmdb.org") -> raw
+            .replace("/w185/", "/w1280/")
+            .replace("/w300/", "/w1280/")
+            .replace("/w342/", "/w1280/")
+            .replace("/w500/", "/w1280/")
+            .replace("/w780/", "/w1280/")
+        lower.contains("iqiyipic.com") || lower.contains("qiyipic.com") -> raw
+            .replace("_195_260.", "_480_640.")
+            .replace("_220_308.", "_480_640.")
+            .replace("_260_360.", "_480_640.")
+        else -> raw
     }
 }

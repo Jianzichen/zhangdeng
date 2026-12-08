@@ -17,7 +17,16 @@ object CategoryMapper {
         "国产动漫", "日本动漫", "欧美动漫", "3d动画", "3d动漫", "少儿", "卡通"
     )
     private val ANIME_TITLE_KEYWORDS = listOf(
-        "年番", "剧场版", "番外篇", "特别篇ova", "国漫", "动画版", "3d动画"
+        "年番", "剧场版", "番外篇", "特别篇ova", "国漫", "动画版", "3d动画",
+        "吞噬星空", "斗破苍穹", "斗罗大陆", "完美世界", "凡人修仙传", "仙逆", "遮天",
+        "神印王座", "一念永恒", "星辰变", "武动乾坤", "沧元图", "牧神记", "师兄啊师兄",
+        "大主宰", "灵笼", "画江湖", "不良人", "一人之下", "狐妖小红娘", "镇魂街",
+        "秦时明月", "天行九歌", "百炼成神", "炼气十万年", "武神主宰", "灵剑尊",
+        "万界独尊", "万界仙踪", "独步逍遥", "逆天邪神", "永生", "元尊", "剑来",
+        "斩神", "大理寺日志", "时光代理人", "雾山五行", "刺客伍六七", "伍六七",
+        "名侦探柯南", "海贼王", "航海王", "火影忍者", "蜡笔小新", "哆啦a梦",
+        "熊出没", "喜羊羊", "猪猪侠", "汪汪队", "小猪佩奇", "宝宝巴士", "超级飞侠",
+        "奥特曼", "假面骑士"
     )
     private val SHORT_DRAMA_KEYWORDS = listOf(
         "短剧", "微短剧", "爽剧", "爽文", "女频", "男频", "漫剧", "漫短", "ai漫", "竖屏剧",
@@ -75,9 +84,15 @@ object CategoryMapper {
         if (STRONG_SHORT_DRAMA_MARKERS.any { titleLower.contains(it) }) return true
         val epCount = EPISODE_COUNT_REGEX.find(remarks)?.groupValues?.getOrNull(1)?.toIntOrNull()
         val hasTrope = SHORT_DRAMA_TITLE_TROPES.any { title.contains(it) }
-        // High episode count (>= 50 eps) + micro-drama title tropes or >= 65 eps without standard TV/Anime category
-        if (epCount != null && epCount >= 50 && hasTrope) return true
-        if (epCount != null && epCount >= 65 && !catLower.contains("动漫") && !catLower.contains("动画") && !catLower.contains("综艺")) {
+        val isExplicitNonShortCat = catLower.contains("动漫") || catLower.contains("动画") ||
+            catLower.contains("国漫") || catLower.contains("日漫") || catLower.contains("番剧") ||
+            catLower.contains("少儿") || catLower.contains("综艺") ||
+            catLower.contains("电视剧") || catLower.contains("国产剧") || catLower.contains("连续剧")
+        // Micro-dramas are typically 50..130 episodes (never ongoing 150+ ep donghua/anime)
+        if (epCount != null && epCount in 50..130 && hasTrope && !isExplicitNonShortCat) return true
+        if (epCount != null && epCount in 65..130 && !isExplicitNonShortCat &&
+            (remarks.contains("全") || remarks.contains("完结"))
+        ) {
             return true
         }
         // Mislabeled as movie/blank category with "已完结/完结" + micro-drama title tropes

@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import com.reel.core.designsystem.theme.ReelColors
 import com.reel.core.designsystem.theme.ReelTheme
+import com.reel.core.source.spider.SpiderOverlaySilencer
 import com.reel.phone.navigation.ReelNavHost
 import com.reel.phone.update.AppUpdateChecker
 import com.reel.phone.update.AppUpdateInfo
@@ -137,5 +138,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        SpiderOverlaySilencer.attach(this)
     }
 }
