@@ -1,8 +1,9 @@
-# Local agent skills / IDE
+# Local agent skills / IDE / promo assets
 .agents/
 .idea/
 .vscode/
 *.iml
+素材/
 
 # Android / Gradle build outputs & secrets
 .gradle/
