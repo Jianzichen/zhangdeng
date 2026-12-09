@@ -2,7 +2,9 @@ package com.reel.tv.update
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -14,6 +16,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 data class TvReleaseInfo(
     val versionName: String,
@@ -71,6 +74,7 @@ object TvUpdateChecker {
                 val req = Request.Builder()
                     .url(RELEASES_API)
                     .header("Accept", "application/vnd.github+json")
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android TV) zhangdeng-tv/$currentVersionName")
                     .build()
                 client.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) error("HTTP ${resp.code}")
@@ -79,41 +83,127 @@ object TvUpdateChecker {
             }
         }
 
+    /**
+     * Downloads the TV APK directly inside the app (with domestic GitHub mirror fallback & local reuse)
+     * and launches the system package installer on Main thread:
+     * - API 24+: FileProvider content:// URI (+ API 26+ unknown-app permission check)
+     * - API 21-23 (e.g. Android 6.0.1 Blu-ray players): world-readable external cache file:// URI
+     *
+     * Returns `true` if installer launched, `false` if redirected to grant install permission first.
+     */
     suspend fun downloadAndInstall(
         context: Context,
         client: OkHttpClient,
         release: TvReleaseInfo,
         onProgress: (Int) -> Unit
-    ): Result<Unit> = withContext(Dispatchers.IO) {
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
         runCatching {
-            val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+            val baseDir = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+                context.externalCacheDir ?: context.cacheDir
+            } else {
+                context.cacheDir
+            }
+            val dir = File(baseDir, "updates").apply { mkdirs() }
             val apkFile = File(dir, "zhangdeng-tv-${release.versionName}.apk")
-            client.newCall(Request.Builder().url(release.downloadUrl).build()).execute().use { resp ->
-                if (!resp.isSuccessful) error("下载失败 HTTP ${resp.code}")
-                val body = resp.body ?: error("空响应体")
-                val total = body.contentLength()
-                body.byteStream().use { input ->
-                    apkFile.outputStream().use { out ->
-                        val buf = ByteArray(16 * 1024)
-                        var downloaded = 0L
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n <= 0) break
-                            out.write(buf, 0, n)
-                            downloaded += n
-                            if (total > 0L) {
-                                onProgress(((downloaded * 100) / total).toInt().coerceIn(0, 100))
-                            }
-                        }
+            val tmpFile = File(dir, "zhangdeng-tv-${release.versionName}.tmp")
+
+            if (!apkFile.exists() || apkFile.length() < 1_000_000L) {
+                val downloadClient = client.newBuilder()
+                    .connectTimeout(15, TimeUnit.SECONDS)
+                    .readTimeout(60, TimeUnit.SECONDS)
+                    .followRedirects(true)
+                    .followSslRedirects(true)
+                    .build()
+
+                val candidateUrls = buildList {
+                    add(release.downloadUrl)
+                    if (release.downloadUrl.startsWith("https://github.com/")) {
+                        add("https://ghfast.top/${release.downloadUrl}")
+                        add("https://gh-proxy.com/${release.downloadUrl}")
+                        add("https://gh-proxy.org/${release.downloadUrl}")
                     }
                 }
+
+                var lastError: Throwable? = null
+                var downloadedOk = false
+                for (url in candidateUrls) {
+                    try {
+                        val req = Request.Builder()
+                            .url(url)
+                            .header("User-Agent", "Mozilla/5.0 (Linux; Android TV) zhangdeng-tv-updater")
+                            .build()
+                        downloadClient.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) error("下载失败 HTTP ${resp.code}")
+                            val body = resp.body ?: error("空响应体")
+                            val total = body.contentLength()
+                            onProgress(0)
+                            body.byteStream().use { input ->
+                                tmpFile.outputStream().use { out ->
+                                    val buf = ByteArray(16 * 1024)
+                                    var downloaded = 0L
+                                    var lastPct = -1
+                                    while (true) {
+                                        val n = input.read(buf)
+                                        if (n <= 0) break
+                                        out.write(buf, 0, n)
+                                        downloaded += n
+                                        if (total > 0L) {
+                                            val pct = ((downloaded * 100) / total).toInt().coerceIn(0, 100)
+                                            if (pct != lastPct) {
+                                                lastPct = pct
+                                                onProgress(pct)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (tmpFile.length() < 1_000_000L) {
+                                error("安装包文件异常")
+                            }
+                        }
+                        if (apkFile.exists()) apkFile.delete()
+                        tmpFile.renameTo(apkFile)
+                        downloadedOk = true
+                        break
+                    } catch (e: Throwable) {
+                        lastError = e
+                        tmpFile.delete()
+                    }
+                }
+                if (!downloadedOk) {
+                    throw (lastError ?: Exception("下载失败，请检查网络连接"))
+                }
             }
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+
+            onProgress(100)
+            withContext(Dispatchers.Main) {
+                launchApkInstaller(context, apkFile)
             }
-            context.startActivity(intent)
         }
+    }
+
+    private fun launchApkInstaller(context: Context, apkFile: File): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !context.packageManager.canRequestPackageInstalls()
+        ) {
+            val permIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(permIntent)
+            return false
+        }
+        val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+        } else {
+            apkFile.setReadable(true, false)
+            Uri.fromFile(apkFile)
+        }
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(intent)
+        return true
     }
 }

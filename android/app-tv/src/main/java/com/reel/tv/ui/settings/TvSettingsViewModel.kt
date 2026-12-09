@@ -224,6 +224,13 @@ class TvSettingsViewModel @Inject constructor(
             statusFlow.value = "正在下载 v${rel.versionName}..."
             TvUpdateChecker.downloadAndInstall(appContext, okHttpClient, rel) { pct ->
                 progressFlow.value = pct
+            }.onSuccess { launched ->
+                progressFlow.value = null
+                statusFlow.value = if (launched) {
+                    "已调起系统安装器（v${rel.versionName}）"
+                } else {
+                    "安装包已下载，请在系统设置中允许安装未知应用后返回再点立即安装"
+                }
             }.onFailure { err ->
                 progressFlow.value = null
                 statusFlow.value = "下载或安装失败：${err.message ?: "请检查网络或安装权限"}"

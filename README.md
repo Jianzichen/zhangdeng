@@ -24,8 +24,8 @@
 
 ## 下载安装
 
-- **手机 / 平板版最新 APK（v0.2.4）**：[zhangdeng-v0.2.4-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/v0.2.4/zhangdeng-v0.2.4-release.apk)（Android 8.0+）
-- **TV 大屏版最新 APK（v0.1.1）**：[zhangdeng-tv-v0.1.1-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/tv-v0.1.1/zhangdeng-tv-v0.1.1-release.apk)（Android 5.0+，兼容智能电视、4K 投影仪、蓝光机与机顶盒）
+- **手机 / 平板版最新 APK（v0.2.5）**：[zhangdeng-v0.2.5-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/v0.2.5/zhangdeng-v0.2.5-release.apk)（Android 8.0+）
+- **TV 大屏版最新 APK（v0.1.2）**：[zhangdeng-tv-v0.1.2-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/tv-v0.1.2/zhangdeng-tv-v0.1.2-release.apk)（Android 5.0+，兼容智能电视、4K 投影仪、蓝光机与机顶盒）
 - **全部历史版本与更新日志**：[GitHub Releases](https://github.com/Jianzichen/zhangdeng/releases/latest)
 
 > 手机 / 平板端安装后可在 **「我的 → 右上角设置 → 关于 → 检查更新」** 一键检测新版本；TV 端可在 **「设置 → 缓存与更新 → 检查新版本」** 检测更新。
@@ -58,6 +58,11 @@
 - `assets/`：掌灯矢量图标（SVG）
 
 ## 更新日志
+
+### 手机 / 平板版 v0.2.5 & TV 版 v0.1.2（2026-12-09）
+- **双端统一「应用内下载 → 直接拉起安装」**：
+  - 手机 / 平板端彻底移除跳转浏览器逻辑，支持已下载 APK 断点复用与首次「允许安装未知应用」引导后一键秒装；
+  - TV 端补齐国内多镜像自动加速兜底（`ghfast.top` / `gh-proxy.com` / `gh-proxy.org`）、主线程拉起安装、Android 5/6 蓝光机 `file://` 兼容与 Android 8+ 投影仪未知来源权限引导。
 
 ### 手机 / 平板版 v0.2.4（2026-12-08）
 - **应用内一键下载安装更新**：点击「立即更新」不再跳转浏览器打开 GitHub，直接在应用内显示实时下载进度条（内置 GitHub 国内镜像自动加速兜底），下载完成后通过 `FileProvider` 直接调起系统安装器。
@@ -109,5 +114,5 @@ cd android
 ./gradlew :app-tv:assembleRelease
 ```
 输出 APK 分别位于：
-- 手机 / 平板版：`android/app-phone/build/outputs/apk/release/zhangdeng-v0.2.4-release.apk`
-- TV 大屏版：`android/app-tv/build/outputs/apk/release/zhangdeng-tv-v0.1.1-release.apk`
+- 手机 / 平板版：`android/app-phone/build/outputs/apk/release/zhangdeng-v0.2.5-release.apk`
+- TV 大屏版：`android/app-tv/build/outputs/apk/release/zhangdeng-tv-v0.1.2-release.apk`

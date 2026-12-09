@@ -123,90 +123,96 @@ class AppUpdateChecker @Inject constructor(
     /**
      * Downloads the APK directly inside the app (with automatic domestic GitHub mirror fallback)
      * and invokes Android's package installer via FileProvider without jumping to a browser.
+     *
+     * Returns `true` if the system package installer was launched directly, or `false` if the user
+     * was redirected to grant "Install unknown apps" permission first (APK stays cached locally).
      */
     suspend fun downloadAndInstall(
         context: Context,
         info: AppUpdateInfo,
         onProgress: (Int) -> Unit
-    ): Result<Unit> = withContext(Dispatchers.IO) {
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
         runCatching {
             val dir = File(context.cacheDir, "updates").apply { mkdirs() }
             val apkFile = File(dir, "zhangdeng-v${info.latestVersion}-release.apk")
             val tmpFile = File(dir, "zhangdeng-v${info.latestVersion}.tmp")
 
-            val downloadClient = okHttpClient.newBuilder()
-                .connectTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(45, TimeUnit.SECONDS)
-                .followRedirects(true)
-                .followSslRedirects(true)
-                .build()
+            if (!apkFile.exists() || apkFile.length() < 500_000L) {
+                val downloadClient = okHttpClient.newBuilder()
+                    .connectTimeout(15, TimeUnit.SECONDS)
+                    .readTimeout(45, TimeUnit.SECONDS)
+                    .followRedirects(true)
+                    .followSslRedirects(true)
+                    .build()
 
-            val candidateUrls = buildList {
-                add(info.downloadUrl)
-                if (info.downloadUrl.startsWith("https://github.com/")) {
-                    add("https://ghfast.top/${info.downloadUrl}")
-                    add("https://gh-proxy.com/${info.downloadUrl}")
+                val candidateUrls = buildList {
+                    add(info.downloadUrl)
+                    if (info.downloadUrl.startsWith("https://github.com/")) {
+                        add("https://ghfast.top/${info.downloadUrl}")
+                        add("https://gh-proxy.com/${info.downloadUrl}")
+                        add("https://gh-proxy.org/${info.downloadUrl}")
+                    }
                 }
-            }
 
-            var lastError: Throwable? = null
-            var downloadedOk = false
-            for (url in candidateUrls) {
-                try {
-                    val req = Request.Builder()
-                        .url(url)
-                        .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) zhangdeng-updater")
-                        .build()
-                    downloadClient.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                        val body = resp.body ?: error("空响应体")
-                        val total = body.contentLength()
-                        onProgress(0)
-                        body.byteStream().use { input ->
-                            tmpFile.outputStream().use { out ->
-                                val buf = ByteArray(16 * 1024)
-                                var downloaded = 0L
-                                var lastPct = -1
-                                while (true) {
-                                    val n = input.read(buf)
-                                    if (n <= 0) break
-                                    out.write(buf, 0, n)
-                                    downloaded += n
-                                    if (total > 0L) {
-                                        val pct = ((downloaded * 100) / total).toInt().coerceIn(0, 100)
-                                        if (pct != lastPct) {
-                                            lastPct = pct
-                                            onProgress(pct)
+                var lastError: Throwable? = null
+                var downloadedOk = false
+                for (url in candidateUrls) {
+                    try {
+                        val req = Request.Builder()
+                            .url(url)
+                            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) zhangdeng-updater")
+                            .build()
+                        downloadClient.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                            val body = resp.body ?: error("空响应体")
+                            val total = body.contentLength()
+                            onProgress(0)
+                            body.byteStream().use { input ->
+                                tmpFile.outputStream().use { out ->
+                                    val buf = ByteArray(16 * 1024)
+                                    var downloaded = 0L
+                                    var lastPct = -1
+                                    while (true) {
+                                        val n = input.read(buf)
+                                        if (n <= 0) break
+                                        out.write(buf, 0, n)
+                                        downloaded += n
+                                        if (total > 0L) {
+                                            val pct = ((downloaded * 100) / total).toInt().coerceIn(0, 100)
+                                            if (pct != lastPct) {
+                                                lastPct = pct
+                                                onProgress(pct)
+                                            }
                                         }
                                     }
                                 }
                             }
+                            if (tmpFile.length() < 500_000L) {
+                                error("安装包文件异常")
+                            }
                         }
-                        if (tmpFile.length() < 500_000L) {
-                            error("安装包文件异常")
-                        }
+                        if (apkFile.exists()) apkFile.delete()
+                        tmpFile.renameTo(apkFile)
+                        downloadedOk = true
+                        break
+                    } catch (e: Throwable) {
+                        lastError = e
+                        tmpFile.delete()
                     }
-                    if (apkFile.exists()) apkFile.delete()
-                    tmpFile.renameTo(apkFile)
-                    onProgress(100)
-                    downloadedOk = true
-                    break
-                } catch (e: Throwable) {
-                    lastError = e
-                    tmpFile.delete()
+                }
+                if (!downloadedOk) {
+                    throw (lastError ?: Exception("下载失败，请稍后重试"))
                 }
             }
-            if (!downloadedOk) {
-                throw (lastError ?: Exception("下载失败，请稍后重试"))
-            }
 
+            onProgress(100)
             withContext(Dispatchers.Main) {
                 launchApkInstaller(context, apkFile)
             }
         }
     }
 
-    private fun launchApkInstaller(context: Context, apkFile: File) {
+    private fun launchApkInstaller(context: Context, apkFile: File): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             !context.packageManager.canRequestPackageInstalls()
         ) {
@@ -215,7 +221,7 @@ class AppUpdateChecker @Inject constructor(
                 Uri.parse("package:${context.packageName}")
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(permIntent)
-            return
+            return false
         }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
         val installIntent = Intent(Intent.ACTION_VIEW).apply {
@@ -223,6 +229,7 @@ class AppUpdateChecker @Inject constructor(
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(installIntent)
+        return true
     }
 
     private fun buildUpdateIfNewer(

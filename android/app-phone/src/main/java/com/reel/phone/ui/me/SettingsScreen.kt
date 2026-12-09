@@ -161,8 +161,11 @@ class SettingsViewModel @Inject constructor(
                 } else {
                     "应用内下载中 $pct%…"
                 }
-            }.onSuccess {
+            }.onSuccess { launched ->
                 _downloadProgress.value = null
+                if (!launched) {
+                    _updateStatusText.value = "安装包已就绪，请开启「允许安装未知应用」后返回再点立即更新"
+                }
             }.onFailure { err ->
                 _downloadProgress.value = null
                 _updateStatusText.value = "下载失败：${err.message ?: "网络异常"}"

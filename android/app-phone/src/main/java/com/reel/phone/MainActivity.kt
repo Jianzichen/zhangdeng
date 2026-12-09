@@ -85,6 +85,7 @@ class MainActivity : ComponentActivity() {
                 var pendingUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
                 var downloadProgress by remember { mutableStateOf<Int?>(null) }
                 var downloadError by remember { mutableStateOf<String?>(null) }
+                var needsInstallPermission by remember { mutableStateOf(false) }
                 val updateScope = rememberCoroutineScope()
 
                 // Silent startup update check (once per cold launch, no spinner/error on failure)
@@ -104,6 +105,7 @@ class MainActivity : ComponentActivity() {
                             if (!isDownloading) {
                                 pendingUpdate = null
                                 downloadError = null
+                                needsInstallPermission = false
                             }
                         },
                         containerColor = ReelColors.Ink2,
@@ -143,6 +145,13 @@ class MainActivity : ComponentActivity() {
                                         color = ReelColors.Lamp
                                     )
                                 }
+                                if (needsInstallPermission) {
+                                    Text(
+                                        text = "安装包已下载完成，请在系统设置中允许「安装未知应用」后返回，再点「立即安装」。",
+                                        fontSize = 12.sp,
+                                        color = ReelColors.Lamp
+                                    )
+                                }
                                 downloadError?.let { err ->
                                     Text(
                                         text = "下载失败：$err",
@@ -157,13 +166,18 @@ class MainActivity : ComponentActivity() {
                                 enabled = !isDownloading,
                                 onClick = {
                                     downloadError = null
+                                    needsInstallPermission = false
                                     downloadProgress = 0
                                     updateScope.launch {
                                         updateChecker.downloadAndInstall(this@MainActivity, upd) { pct ->
                                             downloadProgress = pct
-                                        }.onSuccess {
+                                        }.onSuccess { launched ->
                                             downloadProgress = null
-                                            pendingUpdate = null
+                                            if (launched) {
+                                                pendingUpdate = null
+                                            } else {
+                                                needsInstallPermission = true
+                                            }
                                         }.onFailure { err ->
                                             downloadProgress = null
                                             downloadError = err.message ?: "网络异常"
@@ -173,33 +187,24 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 Text(
                                     text = downloadProgress?.let { "下载中 $it%" }
-                                        ?: if (downloadError != null) "重试下载" else "立即更新",
+                                        ?: if (needsInstallPermission) "立即安装"
+                                        else if (downloadError != null) "重试下载"
+                                        else "立即更新",
                                     color = ReelColors.Lamp,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
                         },
                         dismissButton = {
-                            if (downloadError != null && !isDownloading) {
-                                TextButton(onClick = {
-                                    runCatching {
-                                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(upd.downloadUrl)))
-                                    }
+                            TextButton(
+                                enabled = !isDownloading,
+                                onClick = {
                                     pendingUpdate = null
                                     downloadError = null
-                                }) {
-                                    Text("浏览器下载", color = ReelColors.Dim)
+                                    needsInstallPermission = false
                                 }
-                            } else {
-                                TextButton(
-                                    enabled = !isDownloading,
-                                    onClick = {
-                                        pendingUpdate = null
-                                        downloadError = null
-                                    }
-                                ) {
-                                    Text("暂不更新", color = ReelColors.Dim)
-                                }
+                            ) {
+                                Text("暂不更新", color = ReelColors.Dim)
                             }
                         }
                     )
