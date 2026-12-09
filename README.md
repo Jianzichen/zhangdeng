@@ -24,8 +24,8 @@
 
 ## 下载安装
 
-- **手机 / 平板版最新 APK（v0.2.5）**：[zhangdeng-v0.2.5-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/v0.2.5/zhangdeng-v0.2.5-release.apk)（Android 8.0+）
-- **TV 大屏版最新 APK（v0.1.2）**：[zhangdeng-tv-v0.1.2-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/tv-v0.1.2/zhangdeng-tv-v0.1.2-release.apk)（Android 5.0+，兼容智能电视、4K 投影仪、蓝光机与机顶盒）
+- **手机 / 平板版最新 APK（v0.2.6）**：[zhangdeng-v0.2.6-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/v0.2.6/zhangdeng-v0.2.6-release.apk)（Android 8.0+）
+- **TV 大屏版最新 APK（v0.1.3）**：[zhangdeng-tv-v0.1.3-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/tv-v0.1.3/zhangdeng-tv-v0.1.3-release.apk)（Android 5.0+，兼容智能电视、4K 投影仪、蓝光机与机顶盒）
 - **全部历史版本与更新日志**：[GitHub Releases](https://github.com/Jianzichen/zhangdeng/releases/latest)
 
 > 手机 / 平板端安装后可在 **「我的 → 右上角设置 → 关于 → 检查更新」** 一键检测新版本；TV 端可在 **「设置 → 缓存与更新 → 检查新版本」** 检测更新。
@@ -58,6 +58,9 @@
 - `assets/`：掌灯矢量图标（SVG）
 
 ## 更新日志
+
+### 手机 / 平板版 v0.2.6 & TV 版 v0.1.3（2026-12-09）
+- **宿主影子 `Notify` 静默拦截第三方爬虫公告 Toast**：通过 `DexClassLoader` 双亲委派机制预置 `com.github.catvod.utils.Notify`，将第三方 Type-3 爬虫的 `Notify.show(...)` 提示静默落盘至 `SpiderNotifyShadow` 审计日志而不弹系统 Toast，不改 `spider.jar`、不引入任何 Hook。
 
 ### 手机 / 平板版 v0.2.5 & TV 版 v0.1.2（2026-12-09）
 - **双端统一「应用内下载 → 直接拉起安装」**：
@@ -114,5 +117,5 @@ cd android
 ./gradlew :app-tv:assembleRelease
 ```
 输出 APK 分别位于：
-- 手机 / 平板版：`android/app-phone/build/outputs/apk/release/zhangdeng-v0.2.5-release.apk`
-- TV 大屏版：`android/app-tv/build/outputs/apk/release/zhangdeng-tv-v0.1.2-release.apk`
+- 手机 / 平板版：`android/app-phone/build/outputs/apk/release/zhangdeng-v0.2.6-release.apk`
+- TV 大屏版：`android/app-tv/build/outputs/apk/release/zhangdeng-tv-v0.1.3-release.apk`
