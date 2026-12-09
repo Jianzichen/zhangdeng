@@ -2,7 +2,6 @@ package com.reel.core.source.spider
 
 import android.content.Context
 import android.util.Log
-import com.github.catvod.utils.Notify
 import com.reel.core.model.*
 import com.reel.core.source.adapter.CloudDriveClassifier
 import com.reel.core.source.adapter.ResolvedPlayUrl
@@ -215,14 +214,9 @@ class JarSpiderLoader @Inject constructor(
 
                 // Invoke CatVod global Init.init(Context) if present; Application context is required by WexGuard.
                 val initErr = runCatching {
-                    Notify.setActiveContext("Init.init|${parsed.url.substringAfterLast('/')}")
-                    try {
-                        val initClazz = loader.loadClass("com.github.catvod.spider.Init")
-                        val initMethod = initClazz.getMethod("init", Context::class.java)
-                        initMethod.invoke(null, context.applicationContext)
-                    } finally {
-                        Notify.clearActiveContext()
-                    }
+                    val initClazz = loader.loadClass("com.github.catvod.spider.Init")
+                    val initMethod = initClazz.getMethod("init", Context::class.java)
+                    initMethod.invoke(null, context.applicationContext)
                 }.exceptionOrNull()
 
                 if (initErr != null) {
@@ -301,16 +295,11 @@ class JarSpiderLoader @Inject constructor(
         globalSpiderSem.withPermit {
             siteMutex(site.key).withLock {
                 val future = spiderExecutor.submit<String> {
-                    Notify.setActiveContext("${site.key}(${site.name}).$method")
-                    try {
-                        val instance = getOrCreateSpiderThrowing(site)
-                        val target = instance.javaClass.methods.firstOrNull {
-                            it.name == method && it.parameterCount == args.size
-                        } ?: throw NoSuchMethodException("${instance.javaClass.simpleName}.$method(${args.size})")
-                        (target.invoke(instance, *args) as? String).orEmpty()
-                    } finally {
-                        Notify.clearActiveContext()
-                    }
+                    val instance = getOrCreateSpiderThrowing(site)
+                    val target = instance.javaClass.methods.firstOrNull {
+                        it.name == method && it.parameterCount == args.size
+                    } ?: throw NoSuchMethodException("${instance.javaClass.simpleName}.$method(${args.size})")
+                    (target.invoke(instance, *args) as? String).orEmpty()
                 }
                 try {
                     val result = future.get(timeoutMs, TimeUnit.MILLISECONDS)
