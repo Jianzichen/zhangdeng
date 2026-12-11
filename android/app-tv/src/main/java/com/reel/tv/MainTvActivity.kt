@@ -35,9 +35,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import kotlinx.coroutines.delay
+import com.reel.core.data.MediaRepository
+import com.reel.core.data.sync.LanSyncEngine
+import com.reel.core.data.sync.SyncDeviceType
 import com.reel.core.database.prefs.ReelPreferences
 import com.reel.core.designsystem.theme.ReelColors
 import com.reel.core.designsystem.theme.ReelTheme
+import com.reel.core.model.WatchHistory
 import com.reel.core.source.spider.SpiderOverlaySilencer
 import com.reel.tv.player.TvVodPlayerActivity
 import com.reel.tv.ui.components.TvDestination
@@ -58,6 +62,25 @@ import javax.inject.Inject
 class MainTvActivity : ComponentActivity() {
 
     @Inject lateinit var prefs: ReelPreferences
+    @Inject lateinit var lanSyncEngine: LanSyncEngine
+    @Inject lateinit var repository: MediaRepository
+
+    override fun onStart() {
+        super.onStart()
+        lanSyncEngine.start(SyncDeviceType.TV)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        lanSyncEngine.requestSilentSync()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (isFinishing) {
+            lanSyncEngine.stop()
+        }
+    }
 
     private var activeScreenKeyHandler: ((KeyEvent) -> Boolean)? = null
     private var globalBackHandler: (() -> Boolean)? = null
@@ -96,6 +119,39 @@ class MainTvActivity : ComponentActivity() {
 
         setContent {
             ReelTheme {
+                LaunchedEffect(Unit) {
+                    lanSyncEngine.incomingHandoff.collect { req ->
+                        repository.saveWatchProgress(
+                            WatchHistory(
+                                mediaId = req.mediaId,
+                                title = req.title,
+                                posterUrl = req.posterUrl,
+                                backdropUrl = req.backdropUrl,
+                                siteKey = req.siteKey,
+                                siteName = req.siteName,
+                                vodId = req.vodId,
+                                episodeIndex = req.episodeIndex,
+                                episodeName = req.episodeName,
+                                positionMs = req.positionMs,
+                                durationMs = req.durationMs,
+                                updatedAt = System.currentTimeMillis()
+                            )
+                        )
+                        Toast.makeText(
+                            this@MainTvActivity,
+                            "已接力播放：${req.title}（来自 ${req.fromDeviceName}）",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        startActivity(
+                            TvVodPlayerActivity.createIntent(
+                                context = this@MainTvActivity,
+                                mediaId = req.mediaId,
+                                routeIndex = 0,
+                                episodeIndex = req.episodeIndex
+                            )
+                        )
+                    }
+                }
                 CompositionLocalProvider(
                     LocalDensity provides tvNormalizedDensity,
                     LocalBringIntoViewSpec provides fastTvBringIntoView

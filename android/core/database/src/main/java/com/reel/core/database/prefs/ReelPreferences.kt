@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -39,6 +40,16 @@ class ReelPreferences @Inject constructor(
         val TV_LAST_LIVE_CHANNEL_URL = stringPreferencesKey("tv_last_live_channel_url")
         val TV_FAVORITE_LIVE_CHANNEL_URLS = stringSetPreferencesKey("tv_favorite_live_channel_urls")
         val ACTIVE_LIVE_SOURCE_ID = stringPreferencesKey("active_live_source_id")
+        val HOME_SECTION_PREFS_UPDATED_AT = longPreferencesKey("home_section_prefs_updated_at")
+        val TV_HOME_SECTION_PREFS_UPDATED_AT = longPreferencesKey("tv_home_section_prefs_updated_at")
+        val SYNC_ENABLED = booleanPreferencesKey("lan_sync_enabled")
+        val SYNC_DEVICE_ID = stringPreferencesKey("lan_sync_device_id")
+        val SYNC_DEVICE_NAME = stringPreferencesKey("lan_sync_device_name")
+        val SYNC_FAMILY_ID = stringPreferencesKey("lan_sync_family_id")
+        val SYNC_FAMILY_SECRET = stringPreferencesKey("lan_sync_family_secret")
+        val SYNC_TOMBSTONES_HISTORY = stringPreferencesKey("lan_sync_tombstones_history")
+        val SYNC_TOMBSTONES_WATCHLIST = stringPreferencesKey("lan_sync_tombstones_watchlist")
+        val SYNC_TOMBSTONES_SOURCES = stringPreferencesKey("lan_sync_tombstones_sources")
     }
 
     val activeSiteKey: Flow<String?> = context.reelDataStore.data.map { it[Keys.ACTIVE_SITE_KEY] }
@@ -128,7 +139,10 @@ class ReelPreferences @Inject constructor(
 
     suspend fun saveHomeSectionPrefs(sections: List<com.reel.core.model.HomeSectionPref>) {
         val encoded = sections.joinToString("|") { "${it.id}:${if (it.enabled) "1" else "0"}" }
-        context.reelDataStore.edit { it[Keys.HOME_SECTION_PREFS] = encoded }
+        context.reelDataStore.edit {
+            it[Keys.HOME_SECTION_PREFS] = encoded
+            it[Keys.HOME_SECTION_PREFS_UPDATED_AT] = System.currentTimeMillis()
+        }
     }
 
     suspend fun resetHomeSectionPrefs() {
@@ -183,9 +197,140 @@ class ReelPreferences @Inject constructor(
         parsed + missing
     }
 
-    suspend fun saveTvHomeSectionPrefs(sections: List<com.reel.core.model.HomeSectionPref>) {
+    suspend fun saveTvHomeSectionPrefs(
+        sections: List<com.reel.core.model.HomeSectionPref>,
+        updatedAt: Long = System.currentTimeMillis()
+    ) {
         val encoded = sections.joinToString("|") { "${it.id}:${if (it.enabled) "1" else "0"}" }
-        context.reelDataStore.edit { it[Keys.TV_HOME_SECTION_PREFS] = encoded }
+        context.reelDataStore.edit {
+            it[Keys.TV_HOME_SECTION_PREFS] = encoded
+            it[Keys.TV_HOME_SECTION_PREFS_UPDATED_AT] = updatedAt
+        }
+    }
+
+    suspend fun getHomeSectionPrefsUpdatedAt(): Long =
+        context.reelDataStore.data.first()[Keys.HOME_SECTION_PREFS_UPDATED_AT] ?: 0L
+
+    suspend fun getTvHomeSectionPrefsUpdatedAt(): Long =
+        context.reelDataStore.data.first()[Keys.TV_HOME_SECTION_PREFS_UPDATED_AT] ?: 0L
+
+    suspend fun saveHomeSectionPrefsWithTimestamp(
+        sections: List<com.reel.core.model.HomeSectionPref>,
+        updatedAt: Long = System.currentTimeMillis()
+    ) {
+        val encoded = sections.joinToString("|") { "${it.id}:${if (it.enabled) "1" else "0"}" }
+        context.reelDataStore.edit {
+            it[Keys.HOME_SECTION_PREFS] = encoded
+            it[Keys.HOME_SECTION_PREFS_UPDATED_AT] = updatedAt
+        }
+    }
+
+    val lanSyncEnabled: Flow<Boolean> = context.reelDataStore.data.map { it[Keys.SYNC_ENABLED] ?: true }
+    val lanSyncFamilyId: Flow<String> = context.reelDataStore.data.map { it[Keys.SYNC_FAMILY_ID].orEmpty() }
+    val lanSyncFamilySecret: Flow<String> = context.reelDataStore.data.map { it[Keys.SYNC_FAMILY_SECRET].orEmpty() }
+    val lanSyncDeviceId: Flow<String> = context.reelDataStore.data.map { it[Keys.SYNC_DEVICE_ID].orEmpty() }
+    val lanSyncDeviceName: Flow<String> = context.reelDataStore.data.map { it[Keys.SYNC_DEVICE_NAME].orEmpty() }
+
+    suspend fun setLanSyncEnabled(enabled: Boolean) {
+        context.reelDataStore.edit { it[Keys.SYNC_ENABLED] = enabled }
+    }
+
+    suspend fun ensureLanSyncDeviceIdentity(defaultName: String): Pair<String, String> {
+        val cur = context.reelDataStore.data.first()
+        val existingId = cur[Keys.SYNC_DEVICE_ID].orEmpty()
+        val existingName = cur[Keys.SYNC_DEVICE_NAME].orEmpty()
+        if (existingId.isNotBlank() && existingName.isNotBlank()) return existingId to existingName
+        val newId = existingId.ifBlank { java.util.UUID.randomUUID().toString().replace("-", "").take(12) }
+        val newName = existingName.ifBlank { defaultName }
+        context.reelDataStore.edit {
+            it[Keys.SYNC_DEVICE_ID] = newId
+            it[Keys.SYNC_DEVICE_NAME] = newName
+        }
+        return newId to newName
+    }
+
+    suspend fun setLanSyncDeviceName(name: String) {
+        val clean = name.trim().take(24)
+        if (clean.isNotBlank()) {
+            context.reelDataStore.edit { it[Keys.SYNC_DEVICE_NAME] = clean }
+        }
+    }
+
+    suspend fun getOrCreateSyncFamily(): Pair<String, String> {
+        val cur = context.reelDataStore.data.first()
+        val fid = cur[Keys.SYNC_FAMILY_ID].orEmpty()
+        val sec = cur[Keys.SYNC_FAMILY_SECRET].orEmpty()
+        if (fid.isNotBlank() && sec.isNotBlank()) return fid to sec
+        val random = java.security.SecureRandom()
+        val newFid = "%06d".format(random.nextInt(900_000) + 100_000)
+        val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        val newSec = (1..12).map { alphabet[random.nextInt(alphabet.length)] }.joinToString("")
+        context.reelDataStore.edit {
+            it[Keys.SYNC_FAMILY_ID] = newFid
+            it[Keys.SYNC_FAMILY_SECRET] = newSec
+        }
+        return newFid to newSec
+    }
+
+    suspend fun joinSyncFamily(familyId: String, familySecret: String) {
+        context.reelDataStore.edit {
+            it[Keys.SYNC_FAMILY_ID] = familyId.trim()
+            it[Keys.SYNC_FAMILY_SECRET] = familySecret.trim()
+            it[Keys.SYNC_ENABLED] = true
+        }
+    }
+
+    suspend fun leaveSyncFamily() {
+        context.reelDataStore.edit {
+            it.remove(Keys.SYNC_FAMILY_ID)
+            it.remove(Keys.SYNC_FAMILY_SECRET)
+        }
+    }
+
+    private fun tombstoneKey(bucket: String): Preferences.Key<String> = when (bucket) {
+        "history" -> Keys.SYNC_TOMBSTONES_HISTORY
+        "watchlist" -> Keys.SYNC_TOMBSTONES_WATCHLIST
+        else -> Keys.SYNC_TOMBSTONES_SOURCES
+    }
+
+    suspend fun getTombstones(bucket: String): Map<String, Long> {
+        val raw = context.reelDataStore.data.first()[tombstoneKey(bucket)].orEmpty()
+        if (raw.isBlank()) return emptyMap()
+        return raw.split("\n").mapNotNull { line ->
+            val idx = line.lastIndexOf('\t')
+            if (idx <= 0) return@mapNotNull null
+            val k = line.substring(0, idx)
+            val ts = line.substring(idx + 1).toLongOrNull() ?: return@mapNotNull null
+            k to ts
+        }.toMap()
+    }
+
+    suspend fun recordTombstone(bucket: String, key: String, deletedAt: Long = System.currentTimeMillis()) {
+        val clean = key.trim()
+        if (clean.isBlank()) return
+        val prefKey = tombstoneKey(bucket)
+        context.reelDataStore.edit { prefs ->
+            val map = prefs[prefKey].orEmpty().split("\n").mapNotNull { line ->
+                val idx = line.lastIndexOf('\t')
+                if (idx <= 0) return@mapNotNull null
+                val k = line.substring(0, idx)
+                val ts = line.substring(idx + 1).toLongOrNull() ?: return@mapNotNull null
+                k to ts
+            }.toMap(LinkedHashMap())
+            val prev = map[clean] ?: 0L
+            if (deletedAt >= prev) map[clean] = deletedAt
+            // Keep latest 300 tombstones to bound DataStore size
+            val trimmed = map.entries.sortedByDescending { it.value }.take(300)
+            prefs[prefKey] = trimmed.joinToString("\n") { "${it.key}\t${it.value}" }
+        }
+    }
+
+    suspend fun replaceTombstones(bucket: String, tombstones: Map<String, Long>) {
+        val prefKey = tombstoneKey(bucket)
+        val trimmed = tombstones.entries.sortedByDescending { it.value }.take(300)
+        context.reelDataStore.edit { prefs ->
+            prefs[prefKey] = trimmed.joinToString("\n") { "${it.key}\t${it.value}" }
+        }
     }
 
     suspend fun resetTvHomeSectionPrefs() {

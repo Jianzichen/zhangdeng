@@ -71,6 +71,7 @@ class PlayerActivity : ComponentActivity() {
     @Inject lateinit var feedbackRecorder: com.reel.core.player.PlaybackFeedbackRecorder
     @Inject lateinit var dlnaCaster: com.reel.core.player.dlna.DlnaCaster
     @Inject lateinit var offlineCacheManager: com.reel.core.data.offline.OfflineCacheManager
+    @Inject lateinit var lanSyncEngine: com.reel.core.data.sync.LanSyncEngine
 
     private lateinit var controller: ReelPlayerController
     private var isPortraitMode: Boolean = false
@@ -129,6 +130,11 @@ class PlayerActivity : ComponentActivity() {
                     startPositionMs = startPos,
                     dlnaCaster = dlnaCaster,
                     offlineCacheManager = offlineCacheManager,
+                    lanSyncEngine = lanSyncEngine,
+                    siteName = siteName,
+                    vodId = vodId,
+                    posterUrl = cachedMedia?.posterUrl,
+                    backdropUrl = cachedMedia?.backdropUrl,
                     onResolvePlayUrl = { sk, flg, raw -> repository.resolvePlayUrl(sk, flg, raw) },
                     onToggleOrientation = {
                         isPortraitMode = !isPortraitMode
@@ -203,6 +209,7 @@ class PlayerActivity : ComponentActivity() {
         }
         if (!isChangingConfigurations) {
             controller.exoPlayer?.pause()
+            lanSyncEngine.requestSilentSync()
         }
     }
 
@@ -270,6 +277,11 @@ private fun PlayerScreen(
     startPositionMs: Long,
     dlnaCaster: com.reel.core.player.dlna.DlnaCaster,
     offlineCacheManager: com.reel.core.data.offline.OfflineCacheManager,
+    lanSyncEngine: com.reel.core.data.sync.LanSyncEngine,
+    siteName: String,
+    vodId: String,
+    posterUrl: String?,
+    backdropUrl: String?,
     onResolvePlayUrl: suspend (String, String, String) -> com.reel.core.source.adapter.ResolvedPlayUrl,
     onToggleOrientation: () -> Unit,
     onPlaybackSucceeded: suspend (siteKey: String, firstFrameMs: Long) -> Unit,
@@ -772,7 +784,7 @@ private fun PlayerScreen(
                     Text(
                         text = when (drawerMode) {
                             "route" -> "切换线路"
-                            "cast" -> "DLNA 客厅投屏"
+                            "cast" -> "家庭接力与客厅投屏"
                             else -> "选集"
                         },
                         fontFamily = FontFamily.Serif,
@@ -782,8 +794,68 @@ private fun PlayerScreen(
                     )
                     Spacer(Modifier.height(14.dp))
                     if (drawerMode == "cast") {
+                        val syncState by lanSyncEngine.uiState.collectAsState()
+                        val familyPeers = syncState.trustedPeers
                         if (dlnaStatus != null) {
                             Text(dlnaStatus!!, fontSize = 12.5.sp, color = ReelColors.Lamp, modifier = Modifier.padding(bottom = 10.dp))
+                        }
+                        if (familyPeers.isNotEmpty()) {
+                            Text(
+                                text = "掌灯家庭接力（TV / Pad 原生续播）",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = ReelColors.Lamp,
+                                modifier = Modifier.padding(bottom = 8.dp)
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                familyPeers.forEach { peer ->
+                                    Surface(
+                                        onClick = {
+                                            dlnaStatus = "正在接力至 ${peer.deviceName}…"
+                                            scope.launch {
+                                                val req = com.reel.core.data.sync.HandoffPlayRequest(
+                                                    mediaId = mediaId,
+                                                    title = title,
+                                                    posterUrl = posterUrl,
+                                                    backdropUrl = backdropUrl,
+                                                    siteKey = activeSiteKey,
+                                                    siteName = siteName,
+                                                    vodId = vodId,
+                                                    episodeIndex = (activeEpIndex - 1).coerceAtLeast(0),
+                                                    episodeName = activeEpName,
+                                                    positionMs = positionMs,
+                                                    durationMs = durationMs
+                                                )
+                                                lanSyncEngine.sendHandoff(peer, req)
+                                                    .onSuccess {
+                                                        controller.exoPlayer?.pause()
+                                                        isPlaying = false
+                                                        dlnaStatus = "已接力到 ${peer.deviceName} 续播"
+                                                    }
+                                                    .onFailure { err ->
+                                                        dlnaStatus = "接力失败：${err.message ?: "请确认对方已打开掌灯"}"
+                                                    }
+                                            }
+                                        },
+                                        color = ReelColors.Ink2,
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(Modifier.padding(12.dp)) {
+                                            Text(peer.deviceName, fontSize = 14.sp, color = ReelColors.Paper, fontWeight = FontWeight.Medium)
+                                            Text("原生续播 · 手机锁屏不断", fontSize = 11.sp, color = ReelColors.Dim)
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(14.dp))
+                            Text(
+                                text = "DLNA 客厅投屏",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = ReelColors.Dim,
+                                modifier = Modifier.padding(bottom = 8.dp)
+                            )
                         }
                         if (dlnaSearching) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

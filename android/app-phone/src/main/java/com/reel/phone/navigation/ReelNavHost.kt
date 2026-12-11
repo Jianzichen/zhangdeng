@@ -27,6 +27,7 @@ import com.reel.phone.ui.detail.DetailScreen
 import com.reel.phone.ui.home.HomeScreen
 import com.reel.phone.ui.home.SectionMoreScreen
 import com.reel.phone.ui.library.LibraryScreen
+import com.reel.phone.ui.me.FamilySyncScreen
 import com.reel.phone.ui.me.HomeSectionsSettingsScreen
 import com.reel.phone.ui.me.MeCollectionScreen
 import com.reel.phone.ui.me.MeScreen
@@ -183,7 +184,15 @@ fun ReelNavHost() {
                         },
                         onOpenSources = { tab -> navController.navigate("sources/$tab") },
                         onOpenHomeSections = { navController.navigate("home_sections") },
-                        onOpenTvRemote = { navController.navigate("tv_remote") }
+                        onOpenTvRemote = { navController.navigate("tv_remote") },
+                        onOpenFamilySync = { navController.navigate("family_sync") }
+                    )
+                }
+                composable("family_sync") {
+                    FamilySyncScreen(
+                        onBack = {
+                            if (navController.previousBackStackEntry != null) navController.popBackStack()
+                        }
                     )
                 }
                 composable("tv_remote") {

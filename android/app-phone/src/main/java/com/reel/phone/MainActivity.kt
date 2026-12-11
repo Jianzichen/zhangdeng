@@ -26,12 +26,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import com.reel.core.data.MediaRepository
+import com.reel.core.data.sync.LanSyncEngine
+import com.reel.core.data.sync.SyncDeviceType
 import com.reel.core.designsystem.theme.ReelColors
 import com.reel.core.designsystem.theme.ReelTheme
+import com.reel.core.model.WatchHistory
 import com.reel.core.source.spider.SpiderOverlaySilencer
 import com.reel.phone.navigation.ReelNavHost
+import com.reel.phone.player.PlayerActivity
 import com.reel.phone.update.AppUpdateChecker
 import com.reel.phone.update.AppUpdateInfo
+import android.widget.Toast
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 
@@ -40,9 +46,16 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var updateChecker: AppUpdateChecker
 
+    @Inject
+    lateinit var lanSyncEngine: LanSyncEngine
+
+    @Inject
+    lateinit var repository: MediaRepository
+
+    private fun currentSyncDeviceType(): SyncDeviceType =
+        if (resources.configuration.smallestScreenWidthDp >= 600) SyncDeviceType.TABLET else SyncDeviceType.PHONE
+
     private fun syncPhonePortraitPolicy() {
-        // Keep standard phones (<600dp) cleanly in portrait (especially when returning from landscape PlayerActivity),
-        // while allowing unfolded foldables & tablets (>=600dp) to rotate freely!
         val isLargeScreen = resources.configuration.smallestScreenWidthDp >= 600
         requestedOrientation = if (isLargeScreen) {
             ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -51,9 +64,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        lanSyncEngine.start(currentSyncDeviceType())
+    }
+
     override fun onResume() {
         super.onResume()
         syncPhonePortraitPolicy()
+        lanSyncEngine.requestSilentSync()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (isFinishing) {
+            lanSyncEngine.stop()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -93,6 +119,60 @@ class MainActivity : ComponentActivity() {
                     val upd = updateChecker.checkLatest(BuildConfig.VERSION_NAME).getOrNull()
                     if (upd != null) {
                         pendingUpdate = upd
+                    }
+                }
+
+                // Receive LAN playback handoff from another family device (Phone / Pad / TV)
+                LaunchedEffect(Unit) {
+                    lanSyncEngine.incomingHandoff.collect { req ->
+                        repository.saveWatchProgress(
+                            WatchHistory(
+                                mediaId = req.mediaId,
+                                title = req.title,
+                                posterUrl = req.posterUrl,
+                                backdropUrl = req.backdropUrl,
+                                siteKey = req.siteKey,
+                                siteName = req.siteName,
+                                vodId = req.vodId,
+                                episodeIndex = req.episodeIndex,
+                                episodeName = req.episodeName,
+                                positionMs = req.positionMs,
+                                durationMs = req.durationMs,
+                                updatedAt = System.currentTimeMillis()
+                            )
+                        )
+                        val media = repository.getMediaById(req.mediaId)
+                        val route = media?.routes?.firstOrNull { it.siteKey == req.siteKey }
+                            ?: media?.routes?.firstOrNull()
+                        val ep = route?.episodes?.getOrNull(req.episodeIndex)
+                            ?: route?.episodes?.firstOrNull { it.name == req.episodeName }
+                            ?: route?.episodes?.firstOrNull()
+                        if (route != null && ep != null && ep.playUrl.isNotBlank()) {
+                            Toast.makeText(
+                                this@MainActivity,
+                                "已接力播放：${req.title}（来自 ${req.fromDeviceName}）",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            PlayerActivity.launch(
+                                context = this@MainActivity,
+                                mediaId = req.mediaId,
+                                title = req.title,
+                                playUrl = ep.playUrl,
+                                episodeName = ep.name,
+                                episodeIndex = ep.index,
+                                siteKey = route.siteKey,
+                                siteName = route.siteName,
+                                routeFlag = route.flag,
+                                vodId = route.vodId,
+                                startPositionMs = req.positionMs
+                            )
+                        } else {
+                            Toast.makeText(
+                                this@MainActivity,
+                                "收到 ${req.fromDeviceName} 接力：《${req.title}》，已置顶到继续观看",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
                     }
                 }
 

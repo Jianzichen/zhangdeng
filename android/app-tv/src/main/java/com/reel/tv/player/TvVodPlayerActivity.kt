@@ -51,6 +51,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.reel.core.data.MediaRepository
+import com.reel.core.data.sync.LanSyncEngine
 import com.reel.core.database.dao.HistoryDao
 import com.reel.core.database.entity.SkipConfigEntity
 import com.reel.core.database.prefs.ReelPreferences
@@ -85,6 +86,14 @@ class TvVodPlayerActivity : ComponentActivity() {
     @Inject lateinit var prefs: ReelPreferences
     @Inject lateinit var historyDao: HistoryDao
     @Inject lateinit var okHttpClient: OkHttpClient
+    @Inject lateinit var lanSyncEngine: LanSyncEngine
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) {
+            lanSyncEngine.requestSilentSync()
+        }
+    }
 
     private var onKeyHandler: ((KeyEvent) -> Boolean)? = null
 

@@ -163,6 +163,7 @@ class MediaRepository @Inject constructor(
 
     suspend fun unfollowShow(mediaId: String) {
         watchlistDao.delete(mediaId)
+        prefs.recordTombstone("watchlist", mediaId)
     }
 
     suspend fun clearFollowedShows() {
@@ -215,6 +216,7 @@ class MediaRepository @Inject constructor(
 
     suspend fun removeContinueWatching(mediaId: String) {
         historyDao.delete(mediaId)
+        prefs.recordTombstone("history", mediaId)
     }
 
     suspend fun clearWatchHistory() {
@@ -656,6 +658,7 @@ class MediaRepository @Inject constructor(
         val all = sourceConfigDao.observeAll().first()
         val target = all.firstOrNull { it.id == configId } ?: return null
         sourceConfigDao.delete(configId)
+        prefs.recordTombstone("sources", com.reel.core.data.sync.SyncSourceRecord.fingerprintOf(target.url, target.id))
         sourceAggregator.jarSpiderLoader()?.clearConfigCache(configId)
 
         // Always clear aggregation/route/memory caches on config deletion so no ghost routes or short dramas linger
@@ -1761,6 +1764,7 @@ class MediaRepository @Inject constructor(
         val exists = watchlistDao.observeExists(item.id).first()
         if (exists) {
             watchlistDao.delete(item.id)
+            prefs.recordTombstone("watchlist", item.id)
             return false
         } else {
             val remarks = item.remarks.trim()

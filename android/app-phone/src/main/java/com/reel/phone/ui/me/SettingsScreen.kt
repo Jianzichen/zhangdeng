@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.ViewAgenda
@@ -200,6 +201,7 @@ fun SettingsScreen(
     onOpenSources: (initialTab: Int) -> Unit,
     onOpenHomeSections: () -> Unit,
     onOpenTvRemote: () -> Unit = {},
+    onOpenFamilySync: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel()
 ) {
     val state by viewModel.state.collectAsState()
@@ -258,6 +260,14 @@ fun SettingsScreen(
                         title = "影视源设置",
                         detail = state.activeConfigName,
                         onClick = { onOpenSources(0) }
+                    )
+                }
+                item {
+                    SettingsRowCard(
+                        icon = Icons.Default.Sync,
+                        title = "多端同步与备份",
+                        detail = "局域网无感续看 / 本地备份",
+                        onClick = onOpenFamilySync
                     )
                 }
                 item {

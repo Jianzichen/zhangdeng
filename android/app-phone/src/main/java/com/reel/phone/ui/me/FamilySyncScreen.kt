@@ -1,0 +1,663 @@
+package com.reel.phone.ui.me
+
+import android.graphics.Bitmap
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import com.reel.core.data.sync.LanSyncEngine
+import com.reel.core.data.sync.LanSyncUiState
+import com.reel.core.data.sync.SyncDeviceType
+import com.reel.core.data.sync.SyncPeer
+import com.reel.core.designsystem.theme.ReelColors
+import com.reel.phone.ui.sources.PortraitCaptureActivity
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import javax.inject.Inject
+
+@HiltViewModel
+class FamilySyncViewModel @Inject constructor(
+    private val syncEngine: LanSyncEngine
+) : ViewModel() {
+    val state: StateFlow<LanSyncUiState> = syncEngine.uiState
+
+    private val _qrPayload = MutableStateFlow<String?>(null)
+    val qrPayload: StateFlow<String?> = _qrPayload.asStateFlow()
+
+    private val _toast = MutableStateFlow<String?>(null)
+    val toast: StateFlow<String?> = _toast.asStateFlow()
+
+    init {
+        refreshDiscovery()
+    }
+
+    fun refreshDiscovery() {
+        viewModelScope.launch {
+            syncEngine.refreshIdentityState()
+            syncEngine.broadcastBeaconOnce()
+            if (state.value.familyId.isNotBlank()) {
+                _qrPayload.value = syncEngine.buildJoinQrPayload()
+            }
+        }
+    }
+
+    fun createFamilyGroup() {
+        viewModelScope.launch {
+            val (fid, _) = syncEngine.ensureFamilyGroupCreated()
+            _qrPayload.value = syncEngine.buildJoinQrPayload()
+            _toast.value = "已创建家庭组（家庭码 $fid），其他设备扫码即可加入"
+        }
+    }
+
+    fun joinByQrOrCode(raw: String) {
+        val parsed = syncEngine.parseJoinQrPayload(raw)
+        if (parsed == null) {
+            _toast.value = "未识别的家庭同步二维码或口令"
+            return
+        }
+        joinManual(parsed.first, parsed.second)
+    }
+
+    fun joinManual(familyId: String, secret: String) {
+        viewModelScope.launch {
+            syncEngine.joinFamily(familyId, secret)
+                .onSuccess { summary ->
+                    _qrPayload.value = syncEngine.buildJoinQrPayload()
+                    _toast.value = if (summary.totalChanges > 0) {
+                        "已加入家庭组并同步 ${summary.totalChanges} 项数据"
+                    } else {
+                        "已加入家庭组 ${familyId.trim()}"
+                    }
+                }
+                .onFailure { err ->
+                    _toast.value = "加入失败：${err.message ?: "请检查家庭码与密钥"}"
+                }
+        }
+    }
+
+    fun leaveFamily() {
+        viewModelScope.launch {
+            syncEngine.leaveFamily()
+            _qrPayload.value = null
+            _toast.value = "已退出当前家庭同步组"
+        }
+    }
+
+    fun setSyncEnabled(enabled: Boolean) {
+        viewModelScope.launch { syncEngine.setSyncEnabled(enabled) }
+    }
+
+    fun syncNow(overwriteSources: Boolean = false) {
+        viewModelScope.launch {
+            syncEngine.syncWithAllPeers(overwriteSources = overwriteSources)
+                .onSuccess {
+                    _toast.value = state.value.lastStatus.ifBlank { "同步完成" }
+                }
+                .onFailure { err ->
+                    _toast.value = "同步失败：${err.message ?: "网络异常"}"
+                }
+        }
+    }
+
+    suspend fun exportBackupJson(): String = syncEngine.exportBackupJson()
+
+    fun importBackupJson(rawJson: String) {
+        viewModelScope.launch {
+            syncEngine.importBackupJson(rawJson)
+                .onSuccess { summary ->
+                    _toast.value = "已恢复备份：观看进度 ${summary.historiesAddedOrUpdated}、追剧 ${summary.watchlistAddedOrUpdated}、影视源 ${summary.sourcesAddedOrUpdated}"
+                }
+                .onFailure { err ->
+                    _toast.value = "备份解析失败：${err.message ?: "文件格式无效"}"
+                }
+        }
+    }
+
+    fun consumeToast() {
+        _toast.value = null
+    }
+}
+
+@Composable
+fun FamilySyncScreen(
+    onBack: () -> Unit,
+    viewModel: FamilySyncViewModel = hiltViewModel()
+) {
+    val state by viewModel.state.collectAsState()
+    val qrPayload by viewModel.qrPayload.collectAsState()
+    val toast by viewModel.toast.collectAsState()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+
+    var showManualJoinDialog by remember { mutableStateOf(false) }
+    var showOverwriteConfirm by remember { mutableStateOf(false) }
+    var showLeaveConfirm by remember { mutableStateOf(false) }
+
+    val qrScanner = rememberLauncherForActivityResult(ScanContract()) { result ->
+        val raw = result.contents?.trim().orEmpty()
+        if (raw.isNotBlank()) {
+            viewModel.joinByQrOrCode(raw)
+        }
+    }
+
+    val exportDocLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val ok = runCatching {
+                    val jsonText = viewModel.exportBackupJson()
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(jsonText.toByteArray(Charsets.UTF_8))
+                        }
+                    }
+                }.isSuccess
+                snackbar.showSnackbar(if (ok) "完整备份已导出" else "导出失败，请检查存储权限")
+            }
+        }
+    }
+
+    val importDocLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val raw = runCatching {
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    }
+                }.getOrNull()
+                if (raw.isNullOrBlank()) {
+                    snackbar.showSnackbar("读取备份文件失败")
+                } else {
+                    viewModel.importBackupJson(raw)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(toast) {
+        toast?.let {
+            snackbar.showSnackbar(it)
+            viewModel.consumeToast()
+        }
+    }
+
+    val qrBitmap = remember(qrPayload) {
+        qrPayload?.let { generateQrBitmap(it, 480) }
+    }
+
+    Scaffold(
+        containerColor = ReelColors.Ink,
+        snackbarHost = { SnackbarHost(snackbar) }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(ReelColors.Ink)
+                .padding(padding)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = ReelColors.Paper)
+                }
+                Text(
+                    text = "多端同步与备份",
+                    fontFamily = FontFamily.Serif,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 21.sp,
+                    color = ReelColors.Paper,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = viewModel::refreshDiscovery) {
+                    Icon(Icons.Default.Refresh, contentDescription = "刷新局域网设备", tint = ReelColors.Lamp)
+                }
+            }
+
+            LazyColumn(
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .widthIn(max = 720.dp)
+                    .align(Alignment.CenterHorizontally)
+            ) {
+                // 1. Family group card
+                item {
+                    Surface(
+                        color = ReelColors.Ink2,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, ReelColors.Line, RoundedCornerShape(14.dp))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (state.familyId.isNotBlank()) "家庭同步组 · ${state.familyId}" else "局域网家庭无感同步",
+                                        color = ReelColors.Paper,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 16.sp
+                                    )
+                                    Text(
+                                        text = "本机：${state.deviceName} · ${state.localIp.ifBlank { "未连 Wi-Fi" }}",
+                                        color = ReelColors.Dim,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                                if (state.familyId.isNotBlank()) {
+                                    Switch(
+                                        checked = state.enabled,
+                                        onCheckedChange = viewModel::setSyncEnabled,
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = ReelColors.Ink,
+                                            checkedTrackColor = ReelColors.Lamp
+                                        )
+                                    )
+                                }
+                            }
+
+                            if (state.familyId.isBlank()) {
+                                Text(
+                                    text = "同 Wi-Fi 下手机、Pad 与掌灯 TV 自动同步「继续观看、追剧、影视源与首页板块」，零账号、纯本地。首次扫码或输入家庭码加入同一家庭组即可。",
+                                    color = ReelColors.BodyText,
+                                    fontSize = 13.sp,
+                                    lineHeight = 19.sp
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Button(
+                                        onClick = viewModel::createFamilyGroup,
+                                        colors = ButtonDefaults.buttonColors(containerColor = ReelColors.Lamp, contentColor = ReelColors.LampInk),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("创建家庭组", fontWeight = FontWeight.Bold)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            val opts = ScanOptions().apply {
+                                                setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                                                setPrompt("扫描其他设备上的掌灯家庭同步二维码")
+                                                setBeepEnabled(false)
+                                                setCaptureActivity(PortraitCaptureActivity::class.java)
+                                                setOrientationLocked(false)
+                                            }
+                                            qrScanner.launch(opts)
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("扫码加入", color = ReelColors.Lamp)
+                                    }
+                                }
+                                TextButton(onClick = { showManualJoinDialog = true }) {
+                                    Text("手动输入家庭码与密钥加入", color = ReelColors.Dim, fontSize = 12.5.sp)
+                                }
+                            } else {
+                                if (qrBitmap != null) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(124.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(Color.White)
+                                                .padding(8.dp)
+                                        ) {
+                                            Image(
+                                                bitmap = qrBitmap.asImageBitmap(),
+                                                contentDescription = "家庭同步二维码",
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text("其他设备扫码即可入组", color = ReelColors.Paper, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                            Text("家庭码：${state.familyId}", color = ReelColors.Lamp, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                            Text("密钥：${state.familySecret}", color = ReelColors.Dim, fontSize = 12.sp)
+                                            Text(
+                                                text = state.lastStatus.ifBlank { "入组后同 Wi-Fi 自动双向无感同步" },
+                                                color = ReelColors.BodyText,
+                                                fontSize = 12.sp,
+                                                lineHeight = 17.sp
+                                            )
+                                        }
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Button(
+                                        onClick = { viewModel.syncNow(overwriteSources = false) },
+                                        enabled = !state.isSyncing,
+                                        colors = ButtonDefaults.buttonColors(containerColor = ReelColors.Lamp, contentColor = ReelColors.LampInk),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(if (state.isSyncing) "同步中…" else "立即双向同步", fontWeight = FontWeight.Bold)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            val opts = ScanOptions().apply {
+                                                setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                                                setPrompt("扫描加入其他家庭组")
+                                                setBeepEnabled(false)
+                                                setCaptureActivity(PortraitCaptureActivity::class.java)
+                                                setOrientationLocked(false)
+                                            }
+                                            qrScanner.launch(opts)
+                                        }
+                                    ) {
+                                        Text("扫其他组", color = ReelColors.Paper)
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    TextButton(onClick = { showOverwriteConfirm = true }) {
+                                        Text("以本机源覆盖全屋", color = ReelColors.Lamp, fontSize = 12.5.sp)
+                                    }
+                                    TextButton(onClick = { showLeaveConfirm = true }) {
+                                        Text("退出家庭组", color = ReelColors.Dim, fontSize = 12.5.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 2. Online peers
+                item {
+                    Text(
+                        text = "同组在线设备（${state.trustedPeers.size}）",
+                        color = ReelColors.Dim,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+                if (state.trustedPeers.isEmpty()) {
+                    item {
+                        Surface(
+                            color = ReelColors.Ink2,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "暂未发现同组在线设备。请确认手机、Pad 或掌灯 TV 已打开且连接同一 Wi-Fi。",
+                                color = ReelColors.Dim,
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.sp,
+                                modifier = Modifier.padding(14.dp)
+                            )
+                        }
+                    }
+                } else {
+                    items(state.trustedPeers, key = { it.deviceId }) { peer ->
+                        PeerRowCard(peer = peer, trusted = true)
+                    }
+                }
+
+                if (state.nearbyPeers.isNotEmpty()) {
+                    item {
+                        Text(
+                            text = "附近其他掌灯设备（未入同组：${state.nearbyPeers.size}）",
+                            color = ReelColors.Dim,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                    items(state.nearbyPeers, key = { "near_${it.deviceId}" }) { peer ->
+                        PeerRowCard(peer = peer, trusted = false)
+                    }
+                }
+
+                // 3. Local JSON backup & restore
+                item {
+                    Text(
+                        text = "本地完整备份与防丢恢复",
+                        color = ReelColors.Dim,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                }
+                item {
+                    Surface(
+                        color = ReelColors.Ink2,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, ReelColors.Line, RoundedCornerShape(14.dp))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "将「继续观看、追剧、影视源配置与首页板块」打包导出为本地 JSON 文件；卸载重装或换新机时一键恢复，永不丢失。",
+                                color = ReelColors.BodyText,
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.sp
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Button(
+                                    onClick = {
+                                        val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.getDefault()).format(Date())
+                                        exportDocLauncher.launch("zhangdeng-backup-$stamp.json")
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = ReelColors.Ink3, contentColor = ReelColors.Paper),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("导出备份 (.json)")
+                                }
+                                OutlinedButton(
+                                    onClick = { importDocLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("从文件恢复", color = ReelColors.Lamp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showManualJoinDialog) {
+        var fidInput by remember { mutableStateOf("") }
+        var secInput by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showManualJoinDialog = false },
+            containerColor = ReelColors.Ink2,
+            title = { Text("输入家庭码加入", color = ReelColors.Paper, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = fidInput,
+                        onValueChange = { fidInput = it },
+                        label = { Text("6 位家庭码") },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = secInput,
+                        onValueChange = { secInput = it },
+                        label = { Text("家庭密钥") },
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.joinManual(fidInput, secInput)
+                        showManualJoinDialog = false
+                    }
+                ) { Text("加入", color = ReelColors.Lamp, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showManualJoinDialog = false }) {
+                    Text("取消", color = ReelColors.Dim)
+                }
+            }
+        )
+    }
+
+    if (showOverwriteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showOverwriteConfirm = false },
+            containerColor = ReelColors.Ink2,
+            title = { Text("以本机源覆盖全屋？", color = ReelColors.Paper, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "将使用本机当前的全部影视源配置，覆盖替换同组内所有在线 Pad 与 TV 的影视源（继续观看与追剧仍按合并保留，不会丢失）。",
+                    color = ReelColors.BodyText,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showOverwriteConfirm = false
+                        viewModel.syncNow(overwriteSources = true)
+                    }
+                ) { Text("确认覆盖", color = ReelColors.Lamp, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showOverwriteConfirm = false }) {
+                    Text("取消", color = ReelColors.Dim)
+                }
+            }
+        )
+    }
+
+    if (showLeaveConfirm) {
+        AlertDialog(
+            onDismissRequest = { showLeaveConfirm = false },
+            containerColor = ReelColors.Ink2,
+            title = { Text("退出家庭同步组？", color = ReelColors.Paper, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "退出后本机本地数据全部保留，但不再与其他设备自动同步。",
+                    color = ReelColors.BodyText,
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showLeaveConfirm = false
+                        viewModel.leaveFamily()
+                    }
+                ) { Text("确认退出", color = ReelColors.Lamp, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLeaveConfirm = false }) {
+                    Text("取消", color = ReelColors.Dim)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun PeerRowCard(peer: SyncPeer, trusted: Boolean) {
+    val icon = when (peer.deviceType) {
+        SyncDeviceType.TV -> Icons.Default.Tv
+        SyncDeviceType.TABLET -> Icons.Default.TabletAndroid
+        SyncDeviceType.PHONE -> Icons.Default.PhoneAndroid
+    }
+    Surface(
+        color = ReelColors.Ink2,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(icon, contentDescription = null, tint = if (trusted) ReelColors.Lamp else ReelColors.Dim)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(peer.deviceName, color = ReelColors.Paper, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                Text("${peer.host}:${peer.port}", color = ReelColors.Dim, fontSize = 12.sp)
+            }
+            Text(
+                text = if (trusted) "已入组" else "未配对",
+                color = if (trusted) Color(0xFF9CC49A) else ReelColors.Dim,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+private fun generateQrBitmap(content: String, sizePx: Int): Bitmap? = runCatching {
+    val hints = mapOf(
+        EncodeHintType.CHARACTER_SET to "UTF-8",
+        EncodeHintType.MARGIN to 1
+    )
+    val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
+    val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.RGB_565)
+    for (x in 0 until sizePx) {
+        for (y in 0 until sizePx) {
+            bmp.setPixel(x, y, if (matrix[x, y]) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
+        }
+    }
+    bmp
+}.getOrNull()

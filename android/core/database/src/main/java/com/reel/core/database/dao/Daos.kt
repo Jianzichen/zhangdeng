@@ -9,6 +9,9 @@ interface HistoryDao {
     @Query("SELECT * FROM watch_history ORDER BY updatedAt DESC, mediaId ASC LIMIT :limit")
     fun observeContinueWatching(limit: Int = 20): Flow<List<WatchHistoryEntity>>
 
+    @Query("SELECT * FROM watch_history ORDER BY updatedAt DESC, mediaId ASC")
+    suspend fun getAll(): List<WatchHistoryEntity>
+
     @Query("SELECT * FROM watch_history WHERE mediaId = :mediaId LIMIT 1")
     suspend fun getByMediaId(mediaId: String): WatchHistoryEntity?
 
@@ -122,6 +125,9 @@ interface TmdbCacheDao {
 interface SourceConfigDao {
     @Query("SELECT * FROM source_configs ORDER BY isActive DESC, updatedAt DESC")
     fun observeAll(): Flow<List<SourceConfigEntity>>
+
+    @Query("SELECT * FROM source_configs ORDER BY isActive DESC, updatedAt DESC")
+    suspend fun getAll(): List<SourceConfigEntity>
 
     @Query("SELECT * FROM source_configs WHERE isActive = 1 LIMIT 1")
     fun observeActive(): Flow<SourceConfigEntity?>

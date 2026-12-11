@@ -1,6 +1,7 @@
 -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,SourceFile,LineNumberTable
 -keep class kotlinx.serialization.** { *; }
 -keep class com.reel.core.model.** { *; }
+-keep class com.reel.core.data.sync.** { *; }
 -keep class com.reel.core.source.spider.** { *; }
 -keep class com.github.catvod.** { *; }
 -keep class com.google.gson.** { *; }

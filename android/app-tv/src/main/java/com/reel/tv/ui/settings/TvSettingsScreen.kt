@@ -59,6 +59,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.reel.core.designsystem.theme.ReelColors
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.window.Dialog
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
 import com.reel.tv.ui.components.LanQrDialog
 import com.reel.tv.ui.components.TvActionButton
 import com.reel.tv.ui.components.TvFocusCard
@@ -88,6 +95,8 @@ fun TvSettingsScreen(
     viewModel: TvSettingsViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsState()
+    val syncState by viewModel.syncState.collectAsState()
+    val familyQrPayload by viewModel.familyQrPayload.collectAsState()
     val importTick by viewModel.importCompletedTick.collectAsState()
     var selectedCategory by remember { mutableStateOf(SettingsCategory.SOURCES) }
     var showLanDialog by remember { mutableStateOf(false) }
@@ -361,13 +370,46 @@ fun TvSettingsScreen(
                     }
 
                     SettingsCategory.MAINTENANCE -> {
+                        item { SubHeader("多端家庭无感同步（手机 / 平板 / TV）") }
+                        item {
+                            val syncDesc = if (syncState.familyId.isNotBlank()) {
+                                "家庭码：${syncState.familyId} · 在线同组设备：${syncState.trustedPeers.size} 台（${syncState.lastStatus.ifBlank { "同 Wi-Fi 自动双向同步继续观看、追剧与影视源" }}）"
+                            } else {
+                                "同 Wi-Fi 下与手机/Pad 自动同步观看进度、追剧、影视源与首页板块，并支持手机一键接力到电视播放"
+                            }
+                            ActionSettingRow(
+                                title = if (syncState.familyId.isNotBlank()) "家庭同步二维码（手机扫码入组）" else "开启家庭多端同步",
+                                description = syncDesc,
+                                buttonText = if (syncState.familyId.isNotBlank()) "显示二维码" else "生成家庭码",
+                                primary = syncState.familyId.isBlank(),
+                                buttonModifier = Modifier.focusRequester(rightPaneFirstRequester),
+                                onClick = viewModel::openFamilySyncQr
+                            )
+                        }
+                        if (syncState.familyId.isNotBlank()) {
+                            item {
+                                ActionSettingRow(
+                                    title = "立即与家庭设备同步",
+                                    description = "双向合并继续观看、追剧、影视源与首页板块（自动保留电视端短剧开关）",
+                                    buttonText = if (syncState.isSyncing) "同步中..." else "立即同步",
+                                    onClick = viewModel::triggerFamilySyncNow
+                                )
+                            }
+                            item {
+                                ActionSettingRow(
+                                    title = "退出家庭同步组",
+                                    description = "退出后保留本机全部数据，不再与其他设备同步",
+                                    buttonText = "退出家庭组",
+                                    onClick = viewModel::leaveFamilySync
+                                )
+                            }
+                        }
                         item { SubHeader("存储清理与版本更新") }
                         item {
                             ActionSettingRow(
                                 title = "清理缓存",
                                 description = "当前图片与临时缓存：${state.cacheSizeText}（清理不会删除影视源、追剧和观看历史）",
                                 buttonText = "立即清理",
-                                buttonModifier = Modifier.focusRequester(rightPaneFirstRequester),
                                 onClick = viewModel::clearCache
                             )
                         }
@@ -427,6 +469,75 @@ fun TvSettingsScreen(
             onEvent = viewModel::handleLanEvent,
             onDismiss = { showLanDialog = false }
         )
+    }
+
+    familyQrPayload?.let { payload ->
+        val qrBmp = remember(payload) {
+            runCatching {
+                val hints = mapOf(EncodeHintType.CHARACTER_SET to "UTF-8", EncodeHintType.MARGIN to 1)
+                val m = QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, 420, 420, hints)
+                Bitmap.createBitmap(420, 420, Bitmap.Config.RGB_565).apply {
+                    for (x in 0 until 420) {
+                        for (y in 0 until 420) {
+                            setPixel(x, y, if (m[x, y]) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
+                        }
+                    }
+                }
+            }.getOrNull()
+        }
+        Dialog(onDismissRequest = viewModel::dismissFamilySyncQr) {
+            Column(
+                modifier = Modifier
+                    .width(520.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(ReelColors.Ink2)
+                    .border(2.dp, ReelColors.Lamp.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
+                    .padding(28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text(
+                    text = "扫码加入掌灯家庭同步组",
+                    color = ReelColors.Paper,
+                    fontFamily = TvFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 26.sp
+                )
+                Text(
+                    text = "打开手机或 Pad 端掌灯 → 我的 → 设置 → 多端同步与备份 → 扫码加入",
+                    color = ReelColors.BodyText,
+                    fontFamily = TvFontFamily,
+                    fontSize = 16.sp
+                )
+                if (qrBmp != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(220.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.White)
+                            .padding(10.dp)
+                    ) {
+                        Image(
+                            bitmap = qrBmp.asImageBitmap(),
+                            contentDescription = "家庭同步二维码",
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+                Text(
+                    text = "家庭码：${syncState.familyId}   密钥：${syncState.familySecret}",
+                    color = ReelColors.Lamp,
+                    fontFamily = TvFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp
+                )
+                TvActionButton(
+                    text = "关闭",
+                    primary = true,
+                    onClick = viewModel::dismissFamilySyncQr
+                )
+            }
+        }
     }
 }
 

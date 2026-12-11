@@ -6,6 +6,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import coil3.SingletonImageLoader
 import com.reel.core.data.MediaRepository
+import com.reel.core.data.sync.LanSyncEngine
+import com.reel.core.data.sync.LanSyncUiState
 import java.io.File
 import com.reel.core.database.entity.LiveSourceEntity
 import com.reel.core.database.prefs.ReelPreferences
@@ -51,8 +53,40 @@ class TvSettingsViewModel @Inject constructor(
     @ApplicationContext private val appContext: Context,
     private val repo: MediaRepository,
     private val prefs: ReelPreferences,
-    private val okHttpClient: OkHttpClient
+    private val okHttpClient: OkHttpClient,
+    private val lanSyncEngine: LanSyncEngine
 ) : ViewModel() {
+
+    val syncState: StateFlow<LanSyncUiState> = lanSyncEngine.uiState
+    private val familyQrPayloadFlow = MutableStateFlow<String?>(null)
+    val familyQrPayload: StateFlow<String?> = familyQrPayloadFlow
+
+    fun openFamilySyncQr() = viewModelScope.launch {
+        lanSyncEngine.ensureFamilyGroupCreated()
+        familyQrPayloadFlow.value = lanSyncEngine.buildJoinQrPayload()
+        lanSyncEngine.broadcastBeaconOnce()
+    }
+
+    fun dismissFamilySyncQr() {
+        familyQrPayloadFlow.value = null
+    }
+
+    fun triggerFamilySyncNow() = viewModelScope.launch {
+        statusFlow.value = "正在与家庭设备双向同步..."
+        lanSyncEngine.syncWithAllPeers(overwriteSources = false)
+            .onSuccess {
+                statusFlow.value = lanSyncEngine.uiState.value.lastStatus.ifBlank { "同步完成" }
+            }
+            .onFailure { err ->
+                statusFlow.value = "同步失败：${err.message ?: "请确认在同一 Wi-Fi"}"
+            }
+    }
+
+    fun leaveFamilySync() = viewModelScope.launch {
+        lanSyncEngine.leaveFamily()
+        familyQrPayloadFlow.value = null
+        statusFlow.value = "已退出家庭同步组"
+    }
 
     private val statusFlow = MutableStateFlow("")
     private val updateFlow = MutableStateFlow<TvReleaseInfo?>(null)
