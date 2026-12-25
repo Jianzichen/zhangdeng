@@ -17,7 +17,9 @@ data class WatchHistoryEntity(
     val episodeName: String,
     val positionMs: Long,
     val durationMs: Long,
-    val updatedAt: Long
+    val updatedAt: Long,
+    val routeFlag: String = "",
+    val rawPlayUrl: String = ""
 )
 
 @Entity(tableName = "skip_config")

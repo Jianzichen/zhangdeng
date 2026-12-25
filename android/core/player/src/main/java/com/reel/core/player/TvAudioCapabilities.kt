@@ -10,7 +10,16 @@ import androidx.media3.exoplayer.audio.AudioCapabilities
 
 data class PlayerAudioOptions(
     val passthroughEnabled: Boolean = true,
-    val voiceEnhanceEnabled: Boolean = false
+    val voiceEnhanceEnabled: Boolean = false,
+    val nightModeEnabled: Boolean = false
+)
+
+data class SubtitleTrackInfo(
+    val groupIndex: Int,
+    val trackIndex: Int,
+    val label: String,
+    val language: String,
+    val isSelected: Boolean
 )
 
 data class AudioTrackInfo(

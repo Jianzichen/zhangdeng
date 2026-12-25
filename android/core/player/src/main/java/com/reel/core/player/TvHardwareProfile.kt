@@ -30,25 +30,32 @@ data class TvHardwareProfile(
     val deviceSummary: String
 ) {
     companion object {
+        @Volatile
+        private var cachedProfile: TvHardwareProfile? = null
+
         fun detect(context: Context): TvHardwareProfile {
-            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-            val memInfo = ActivityManager.MemoryInfo()
-            am?.getMemoryInfo(memInfo)
-            val totalRamMb = (memInfo.totalMem / (1024L * 1024L)).toInt().coerceAtLeast(512)
-            val isLowRamFlag = am?.isLowRamDevice ?: false
-            val cpuCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
-            val hw4k = probeHardware4kHevc()
-            val boardHint = listOf(Build.MANUFACTURER, Build.MODEL, Build.HARDWARE, Build.BOARD)
-                .joinToString(" ")
-                .lowercase()
-            return resolve(
-                totalRamMb = totalRamMb,
-                isLowRamFlag = isLowRamFlag,
-                cpuCores = cpuCores,
-                supportsHardware4kHevc = hw4k,
-                boardHint = boardHint,
-                sdkInt = Build.VERSION.SDK_INT
-            )
+            cachedProfile?.let { return it }
+            synchronized(this) {
+                cachedProfile?.let { return it }
+                val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                val memInfo = ActivityManager.MemoryInfo()
+                am?.getMemoryInfo(memInfo)
+                val totalRamMb = (memInfo.totalMem / (1024L * 1024L)).toInt().coerceAtLeast(512)
+                val isLowRamFlag = am?.isLowRamDevice ?: false
+                val cpuCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+                val hw4k = probeHardware4kHevc()
+                val boardHint = listOf(Build.MANUFACTURER, Build.MODEL, Build.HARDWARE, Build.BOARD)
+                    .joinToString(" ")
+                    .lowercase()
+                return resolve(
+                    totalRamMb = totalRamMb,
+                    isLowRamFlag = isLowRamFlag,
+                    cpuCores = cpuCores,
+                    supportsHardware4kHevc = hw4k,
+                    boardHint = boardHint,
+                    sdkInt = Build.VERSION.SDK_INT
+                ).also { cachedProfile = it }
+            }
         }
 
         /**

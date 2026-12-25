@@ -145,9 +145,10 @@ class MainActivity : ComponentActivity() {
                         val media = repository.getMediaById(req.mediaId)
                         val route = media?.routes?.firstOrNull { it.siteKey == req.siteKey }
                             ?: media?.routes?.firstOrNull()
-                        val ep = route?.episodes?.getOrNull(req.episodeIndex)
-                            ?: route?.episodes?.firstOrNull { it.name == req.episodeName }
-                            ?: route?.episodes?.firstOrNull()
+                        val epIdx = route?.let {
+                            com.reel.core.model.EpisodeMatcher.resolveResumeIndex(it.episodes, req.episodeName, req.episodeIndex)
+                        } ?: req.episodeIndex.coerceAtLeast(0)
+                        val ep = route?.episodes?.getOrNull(epIdx)
                         if (route != null && ep != null && ep.playUrl.isNotBlank()) {
                             Toast.makeText(
                                 this@MainActivity,
@@ -160,12 +161,14 @@ class MainActivity : ComponentActivity() {
                                 title = req.title,
                                 playUrl = ep.playUrl,
                                 episodeName = ep.name,
-                                episodeIndex = ep.index,
+                                episodeIndex = epIdx,
                                 siteKey = route.siteKey,
                                 siteName = route.siteName,
                                 routeFlag = route.flag,
                                 vodId = route.vodId,
-                                startPositionMs = req.positionMs
+                                startPositionMs = req.positionMs,
+                                posterUrl = req.posterUrl?.takeIf { it.isNotBlank() } ?: media?.posterUrl,
+                                backdropUrl = req.backdropUrl?.takeIf { it.isNotBlank() } ?: media?.backdropUrl
                             )
                         } else {
                             Toast.makeText(

@@ -24,9 +24,14 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.reel.core.data.MediaRepository
+import com.reel.core.database.entity.CustomListItemEntity
 import com.reel.core.designsystem.component.PosterImage
 import com.reel.core.designsystem.theme.ReelColors
+import com.reel.core.model.CustomList
+import com.reel.core.model.DiaryEntry
 import com.reel.core.model.FollowedShow
+import com.reel.core.model.MediaItem
+import com.reel.core.model.MediaKind
 import com.reel.core.model.WatchHistory
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.*
@@ -35,7 +40,20 @@ import javax.inject.Inject
 
 data class MeCollectionUiState(
     val followed: List<FollowedShow> = emptyList(),
-    val history: List<WatchHistory> = emptyList()
+    val history: List<WatchHistory> = emptyList(),
+    val diary: List<DiaryEntry> = emptyList(),
+    val customLists: List<CustomList> = emptyList()
+)
+
+private data class FootprintItem(
+    val mediaId: String,
+    val title: String,
+    val posterUrl: String?,
+    val badge: String?,
+    val subtitle: String,
+    val sortTime: Long,
+    val diary: DiaryEntry?,
+    val history: WatchHistory?
 )
 
 @HiltViewModel
@@ -44,13 +62,52 @@ class MeCollectionViewModel @Inject constructor(
 ) : ViewModel() {
     val state: StateFlow<MeCollectionUiState> = combine(
         repository.observeFollowedShows(),
-        repository.observeContinueWatching(limit = 500)
-    ) { followed, history ->
-        MeCollectionUiState(followed = followed, history = history)
+        repository.observeContinueWatching(limit = 500),
+        repository.observeDiary(),
+        repository.observeCustomLists()
+    ) { followed, history, diary, lists ->
+        MeCollectionUiState(followed = followed, history = history, diary = diary, customLists = lists)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), MeCollectionUiState())
+
+    fun observeListItems(listId: Long): Flow<List<CustomListItemEntity>> =
+        repository.observeCustomListItems(listId)
+
+    fun removeFromList(listId: Long, mediaId: String) {
+        viewModelScope.launch { repository.removeMediaFromCustomList(listId, mediaId) }
+    }
+
+    fun restoreToList(listId: Long, item: CustomListItemEntity) {
+        viewModelScope.launch {
+            repository.addMediaToCustomList(
+                listId,
+                MediaItem(id = item.mediaId, title = item.title, posterUrl = item.posterUrl)
+            )
+        }
+    }
+
+    fun clearCustomList(listId: Long, items: List<CustomListItemEntity>) {
+        viewModelScope.launch {
+            items.forEach { repository.removeMediaFromCustomList(listId, it.mediaId) }
+        }
+    }
 
     fun unfollow(mediaId: String) {
         viewModelScope.launch { repository.unfollowShow(mediaId) }
+    }
+
+    fun restoreFollow(show: FollowedShow) {
+        viewModelScope.launch {
+            repository.toggleWatchlist(
+                MediaItem(
+                    id = show.mediaId,
+                    title = show.title,
+                    year = show.year,
+                    kind = runCatching { MediaKind.valueOf(show.kind) }.getOrDefault(MediaKind.SERIES),
+                    posterUrl = show.posterUrl,
+                    remarks = show.latestRemarks
+                )
+            )
+        }
     }
 
     fun clearAllFollowed() {
@@ -61,25 +118,106 @@ class MeCollectionViewModel @Inject constructor(
         viewModelScope.launch { repository.removeContinueWatching(mediaId) }
     }
 
+    fun restoreHistory(h: WatchHistory) {
+        viewModelScope.launch { repository.saveWatchProgress(h) }
+    }
+
     fun clearAllHistory() {
         viewModelScope.launch { repository.clearWatchHistory() }
+    }
+
+    fun removeDiary(mediaId: String) {
+        viewModelScope.launch { repository.removeDiaryEntry(mediaId) }
+    }
+
+    fun restoreDiary(entry: DiaryEntry) {
+        viewModelScope.launch {
+            repository.recordDiary(
+                MediaItem(
+                    id = entry.mediaId,
+                    title = entry.title,
+                    year = entry.year,
+                    posterUrl = entry.posterUrl
+                ),
+                note = entry.note
+            )
+        }
+    }
+
+    fun clearAllDiary() {
+        viewModelScope.launch { repository.clearDiary() }
     }
 }
 
 @Composable
 fun MeCollectionScreen(
-    mode: String, // "followed" | "history"
+    mode: String, // "followed" | "history" | "diary" | "list:<id>"
     onBack: () -> Unit,
     onOpenFilm: (String) -> Unit,
     viewModel: MeCollectionViewModel = hiltViewModel()
 ) {
     val state by viewModel.state.collectAsState()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val uiScope = rememberCoroutineScope()
+    val listId = remember(mode) {
+        if (mode.startsWith("list:")) mode.removePrefix("list:").toLongOrNull() else null
+    }
+    val isList = listId != null
+    val listItems by remember(listId) {
+        if (listId != null) viewModel.observeListItems(listId) else flowOf(emptyList())
+    }.collectAsState(initial = emptyList())
+    val activeCustomList = remember(state.customLists, listId) {
+        state.customLists.firstOrNull { it.id == listId }
+    }
     val isFollowed = mode == "followed"
-    val title = if (isFollowed) "我追的剧" else "观看历史"
-    val count = if (isFollowed) state.followed.size else state.history.size
+    val isDiary = mode == "diary"
+    val title = when {
+        isList -> activeCustomList?.name ?: "私人片单"
+        isFollowed -> "我追的剧"
+        isDiary -> "观影足迹明细"
+        else -> "观看历史"
+    }
+    val footprintItems = remember(state.diary, state.history) {
+        val diaryById = state.diary.associateBy { it.mediaId }
+        val historyById = state.history.associateBy { it.mediaId }
+        (diaryById.keys + historyById.keys).mapNotNull { id ->
+            val d = diaryById[id]
+            val h = historyById[id]
+            val title = d?.title ?: h?.title ?: return@mapNotNull null
+            FootprintItem(
+                mediaId = id,
+                title = title,
+                posterUrl = d?.posterUrl ?: h?.posterUrl ?: h?.backdropUrl,
+                badge = d?.watchedDate ?: h?.formattedEpisodeLabel()?.takeIf(String::isNotBlank),
+                subtitle = if (d != null) {
+                    listOfNotNull(d.year?.toString(), d.watchedDate).joinToString(" · ")
+                } else {
+                    h?.remainingText()?.ifBlank { "已观看" }.orEmpty()
+                },
+                sortTime = maxOf(d?.createdAt ?: 0L, h?.updatedAt ?: 0L),
+                diary = d,
+                history = h
+            )
+        }.sortedByDescending { it.sortTime }
+    }
+    val count = when {
+        isList -> listItems.size
+        isFollowed -> state.followed.size
+        isDiary -> footprintItems.size
+        else -> state.history.size
+    }
     val progressByMediaId = remember(state.history) { state.history.associateBy { it.mediaId } }
     var confirmClear by remember { mutableStateOf(false) }
 
+    Scaffold(
+        containerColor = ReelColors.Ink,
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.navigationBarsPadding()
+            )
+        }
+    ) { _ ->
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -125,10 +263,11 @@ fun MeCollectionScreen(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = if (isFollowed) {
-                        "还没有追剧或收藏，在影片详情页点击「追剧 / 想看」即可加入。"
-                    } else {
-                        "还没有观看历史，快去刷剧吧！"
+                    text = when {
+                        isList -> "该片单还没有影片，在任意影片详情页点击「片单」即可加入。"
+                        isFollowed -> "还没有追剧或收藏，在影片详情页点击「追剧 / 想看」即可加入。"
+                        isDiary -> "还没有观影足迹记录，观看影片或标记看过后会记录于此。"
+                        else -> "还没有观看历史，快去刷剧吧！"
                     },
                     fontSize = 14.sp,
                     color = ReelColors.Dim,
@@ -143,7 +282,113 @@ fun MeCollectionScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                if (isFollowed) {
+                if (isList && listId != null) {
+                    items(listItems, key = { "col:list:${it.listId}:${it.mediaId}" }) { item ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenFilm(item.mediaId) }
+                        ) {
+                            Box {
+                                PosterImage(
+                                    url = item.posterUrl,
+                                    contentDescription = item.title,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(4.dp)
+                                        .size(20.dp)
+                                        .background(Color(0xB316130F), CircleShape)
+                                        .clickable {
+                                            viewModel.removeFromList(listId, item.mediaId)
+                                            uiScope.launch {
+                                                val res = snackbarHostState.showSnackbar(
+                                                    message = "已从「$title」移出「${item.title}」",
+                                                    actionLabel = "撤销",
+                                                    duration = SnackbarDuration.Short
+                                                )
+                                                if (res == SnackbarResult.ActionPerformed) {
+                                                    viewModel.restoreToList(listId, item)
+                                                }
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = "移出片单", tint = ReelColors.Paper, modifier = Modifier.size(12.dp))
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = item.title,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = ReelColors.Paper,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                } else if (isDiary) {
+                    items(footprintItems, key = { "col:diary:${it.mediaId}" }) { item ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenFilm(item.mediaId) }
+                        ) {
+                            Box {
+                                PosterImage(
+                                    url = item.posterUrl,
+                                    contentDescription = item.title,
+                                    badge = item.badge,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(4.dp)
+                                        .size(20.dp)
+                                        .background(Color(0xB316130F), CircleShape)
+                                        .clickable {
+                                            item.diary?.let { viewModel.removeDiary(it.mediaId) }
+                                            item.history?.let { viewModel.removeHistory(it.mediaId) }
+                                            uiScope.launch {
+                                                val res = snackbarHostState.showSnackbar(
+                                                    message = "已删除「${item.title}」的观影足迹",
+                                                    actionLabel = "撤销",
+                                                    duration = SnackbarDuration.Short
+                                                )
+                                                if (res == SnackbarResult.ActionPerformed) {
+                                                    item.diary?.let { viewModel.restoreDiary(it) }
+                                                    item.history?.let { viewModel.restoreHistory(it) }
+                                                }
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = "删除记录", tint = ReelColors.Paper, modifier = Modifier.size(12.dp))
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = item.title,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = ReelColors.Paper,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = item.subtitle,
+                                fontSize = 11.sp,
+                                color = ReelColors.Dim,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                } else if (isFollowed) {
                     items(state.followed, key = { "col:followed:${it.mediaId}" }) { show ->
                         val prog = progressByMediaId[show.mediaId]
                         Column(
@@ -164,7 +409,19 @@ fun MeCollectionScreen(
                                         .padding(4.dp)
                                         .size(20.dp)
                                         .background(Color(0xB316130F), CircleShape)
-                                        .clickable { viewModel.unfollow(show.mediaId) },
+                                        .clickable {
+                                            viewModel.unfollow(show.mediaId)
+                                            uiScope.launch {
+                                                val res = snackbarHostState.showSnackbar(
+                                                    message = "已取消追剧「${show.title}」",
+                                                    actionLabel = "撤销",
+                                                    duration = SnackbarDuration.Short
+                                                )
+                                                if (res == SnackbarResult.ActionPerformed) {
+                                                    viewModel.restoreFollow(show)
+                                                }
+                                            }
+                                        },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(Icons.Default.Close, contentDescription = "取消追剧", tint = ReelColors.Paper, modifier = Modifier.size(12.dp))
@@ -215,7 +472,19 @@ fun MeCollectionScreen(
                                         .padding(4.dp)
                                         .size(20.dp)
                                         .background(Color(0xB316130F), CircleShape)
-                                        .clickable { viewModel.removeHistory(h.mediaId) },
+                                        .clickable {
+                                            viewModel.removeHistory(h.mediaId)
+                                            uiScope.launch {
+                                                val res = snackbarHostState.showSnackbar(
+                                                    message = "已移除「${h.title}」的观看历史",
+                                                    actionLabel = "撤销",
+                                                    duration = SnackbarDuration.Short
+                                                )
+                                                if (res == SnackbarResult.ActionPerformed) {
+                                                    viewModel.restoreHistory(h)
+                                                }
+                                            }
+                                        },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(Icons.Default.Close, contentDescription = "移除观看历史", tint = ReelColors.Paper, modifier = Modifier.size(12.dp))
@@ -251,15 +520,27 @@ fun MeCollectionScreen(
             title = { Text("清空「$title」？", fontFamily = FontFamily.Serif, color = ReelColors.Paper) },
             text = {
                 Text(
-                    if (isFollowed) "将移除全部 $count 部追剧与想看记录，此操作不可撤销。"
-                    else "将移除全部 $count 条观看历史记录，此操作不可撤销。",
+                    when {
+                        isList -> "将移出该片单中的全部 $count 部影片，此操作不可撤销。"
+                        isFollowed -> "将移除全部 $count 部追剧与想看记录，此操作不可撤销。"
+                        isDiary -> "将移除全部 $count 条观影足迹与观看记录，此操作不可撤销。"
+                        else -> "将移除全部 $count 条观看历史记录，此操作不可撤销。"
+                    },
                     color = ReelColors.BodyText,
                     fontSize = 14.sp
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
-                    if (isFollowed) viewModel.clearAllFollowed() else viewModel.clearAllHistory()
+                    when {
+                        isList && listId != null -> viewModel.clearCustomList(listId, listItems)
+                        isFollowed -> viewModel.clearAllFollowed()
+                        isDiary -> {
+                            viewModel.clearAllDiary()
+                            viewModel.clearAllHistory()
+                        }
+                        else -> viewModel.clearAllHistory()
+                    }
                     confirmClear = false
                 }) { Text("确认清空", color = ReelColors.Lamp, fontWeight = FontWeight.Bold) }
             },
@@ -267,5 +548,6 @@ fun MeCollectionScreen(
                 TextButton(onClick = { confirmClear = false }) { Text("取消", color = ReelColors.Dim) }
             }
         )
+    }
     }
 }

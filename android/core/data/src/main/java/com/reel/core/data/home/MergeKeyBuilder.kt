@@ -33,12 +33,13 @@ object MergeKeyBuilder {
         val normTitle = cleaned.title
             .lowercase()
             .replace(Regex("[\\s\\p{Punct}·：，。！？、《》【】（）]+"), "")
+        val editionPart = if (cleaned.edition.isNotBlank()) "|ed:${cleaned.edition.lowercase()}" else ""
 
         val mergeKey = if (effectiveYear != null) {
-            "$normTitle|$effectiveYear|$typeBucket|$seasonPart"
+            "$normTitle|$effectiveYear|$typeBucket|$seasonPart$editionPart"
         } else {
             // Appendix §1 hard rule: when year is missing, prefer duplicate cards over false merges
-            "$normTitle|noyear|$typeBucket|$seasonPart|$siteKey:$vodId"
+            "$normTitle|noyear|$typeBucket|$seasonPart$editionPart|$siteKey:$vodId"
         }
 
         return MergeKeyResult(

@@ -216,7 +216,21 @@ fun ReelNavHost() {
                             navController.navigate("section/${Uri.encode(key)}/${Uri.encode(title)}")
                         },
                         onResumeHistory = { h ->
-                            navController.navigate("detail/${Uri.encode(h.mediaId)}")
+                            PlayerActivity.launch(
+                                context = context,
+                                mediaId = h.mediaId,
+                                title = h.title,
+                                playUrl = h.rawPlayUrl,
+                                episodeName = h.episodeName,
+                                episodeIndex = h.episodeIndex ?: 0,
+                                siteKey = h.siteKey,
+                                siteName = h.siteName,
+                                routeFlag = h.routeFlag,
+                                vodId = h.vodId,
+                                startPositionMs = h.positionMs,
+                                posterUrl = h.posterUrl,
+                                backdropUrl = h.backdropUrl
+                            )
                         }
                     )
                 }
@@ -328,19 +342,23 @@ fun ReelNavHost() {
                             }
                         },
                         onOpenSources = { navController.navigate("sources") },
-                        onPlay = { route, ep, title, startPosMs ->
+                        onOpenFilm = { id -> navController.navigate("detail/${Uri.encode(id)}") },
+                        onPlay = { route, ep, title, startPosMs, posterUrl, backdropUrl ->
+                            val zeroBasedEpIdx = com.reel.core.model.EpisodeMatcher.indexOfEpisode(route.episodes, ep)
                             PlayerActivity.launch(
                                 context = context,
                                 mediaId = mediaId,
                                 title = title,
                                 playUrl = ep.playUrl,
                                 episodeName = ep.name,
-                                episodeIndex = ep.index,
+                                episodeIndex = zeroBasedEpIdx,
                                 siteKey = route.siteKey,
                                 siteName = route.siteName,
                                 routeFlag = route.flag,
                                 vodId = route.vodId,
-                                startPositionMs = startPosMs
+                                startPositionMs = startPosMs,
+                                posterUrl = posterUrl,
+                                backdropUrl = backdropUrl
                             )
                         }
                     )

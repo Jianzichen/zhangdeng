@@ -8,16 +8,20 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,6 +36,7 @@ import androidx.lifecycle.viewModelScope
 import com.reel.core.data.MediaRepository
 import com.reel.core.designsystem.component.CinemaEmptyState
 import com.reel.core.designsystem.component.PosterCard
+import com.reel.core.designsystem.component.SourceChip
 import com.reel.core.designsystem.theme.ReelColors
 import com.reel.core.model.MediaItem
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -72,14 +77,24 @@ class ShortDramaViewModel @Inject constructor(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ShortDramaScreen(
     onOpenFilm: (String) -> Unit,
     onOpenSearch: () -> Unit,
     viewModel: ShortDramaViewModel = hiltViewModel()
 ) {
-    val displayed by viewModel.allItems.collectAsState()
+    val allItems by viewModel.allItems.collectAsState()
     val refreshing by viewModel.refreshing.collectAsState()
+    var filter by remember { mutableStateOf("全部") }
+    val filters = listOf("全部", "已完结", "更新中")
+    val displayed = remember(allItems, filter) {
+        when (filter) {
+            "已完结" -> allItems.filter { it.remarks.contains("完") || it.remarks.contains("全") }
+            "更新中" -> allItems.filter { it.remarks.contains("更") && !it.remarks.contains("完") }
+            else -> allItems
+        }
+    }
 
     LaunchedEffect(Unit) { viewModel.refreshIfNeeded() }
 
@@ -105,46 +120,41 @@ fun ShortDramaScreen(
                 color = ReelColors.Paper,
                 modifier = Modifier.weight(1f)
             )
-            if (displayed.isNotEmpty()) {
+            if (allItems.isNotEmpty()) {
                 Text(
                     text = "${displayed.size} 部",
                     fontSize = 12.sp,
                     color = ReelColors.Dim,
                     modifier = Modifier.padding(end = 4.dp)
                 )
-                val refreshSpin = if (refreshing) {
-                    val infinite = rememberInfiniteTransition(label = "sd_refresh_spin")
-                    infinite.animateFloat(
-                        initialValue = 0f,
-                        targetValue = 360f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(durationMillis = 850, easing = LinearEasing),
-                            repeatMode = RepeatMode.Restart
-                        ),
-                        label = "sd_refresh_angle"
-                    ).value
-                } else {
-                    0f
-                }
-                IconButton(onClick = { viewModel.refreshShortDramas() }) {
-                    Icon(
-                        Icons.Default.Refresh,
-                        contentDescription = "刷新短剧",
-                        tint = if (refreshing) ReelColors.Lamp else ReelColors.Paper,
-                        modifier = Modifier.graphicsLayer { rotationZ = refreshSpin }
-                    )
-                }
-                IconButton(onClick = onOpenSearch) {
-                    Icon(Icons.Default.Search, contentDescription = "搜索短剧", tint = ReelColors.Paper)
+            }
+            IconButton(onClick = onOpenSearch) {
+                Icon(Icons.Default.Search, contentDescription = "搜索短剧", tint = ReelColors.Paper)
+            }
+        }
+
+        if (allItems.isNotEmpty()) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(bottom = 10.dp)
+            ) {
+                items(filters, key = { it }) { f ->
+                    SourceChip(label = f, selected = f == filter, onClick = { filter = f })
                 }
             }
         }
 
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = { viewModel.refreshShortDramas() },
+            modifier = Modifier.weight(1f).fillMaxWidth()
+        ) {
         if (displayed.isEmpty()) {
             CinemaEmptyState(
                 icon = Icons.Default.PlayCircle,
                 title = if (refreshing) "正在拉取短剧…" else "短剧空空如也",
-                subtitle = if (refreshing) "请稍候，正在从已启用的影视源拉取短剧" else "前往「我的 → 影视源设置」导入配置源后，短剧内容会自动呈现于此"
+                subtitle = if (refreshing) "请稍候，正在从已启用的影视源拉取短剧" else "下拉刷新重试，或前往「我的 → 影视源设置」导入配置源"
             )
         } else {
             LazyVerticalGrid(
@@ -162,12 +172,13 @@ fun ShortDramaScreen(
                         badge = f.remarks.takeIf(String::isNotBlank),
                         cloudBadge = false,
                         referer = f.posterReferer,
-                        width = 112.dp,
+                        width = null,
                         onClick = { onOpenFilm(f.id) },
                         modifier = Modifier.animateItem()
                     )
                 }
             }
+        }
         }
     }
 }

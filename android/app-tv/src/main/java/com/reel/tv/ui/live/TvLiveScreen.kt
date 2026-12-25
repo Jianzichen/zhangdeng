@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,8 +30,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,6 +74,13 @@ fun TvLiveScreen(
     var digitBuffer by remember { mutableStateOf("") }
     var bannerText by remember { mutableStateOf("") }
     var lastZapMs by remember { mutableStateOf(0L) }
+    var resizeModeIdx by remember { mutableStateOf(0) }
+    val resizeModes = listOf(
+        androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT to "适应",
+        androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FILL to "拉伸铺满",
+        androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM to "裁剪满屏",
+        androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH to "宽屏适应"
+    )
 
     val currentChannel = state.channels.getOrNull(state.currentIndex)
     val currentStreamUrl = currentChannel?.streams?.getOrNull(state.currentStreamIndex)
@@ -203,8 +216,29 @@ fun TvLiveScreen(
         }
     }
 
-    DisposableEffect(Unit) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var pausedByLifecycle by remember { mutableStateOf(false) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    if (controller.isPlaying()) {
+                        controller.pause()
+                        pausedByLifecycle = true
+                    }
+                }
+                Lifecycle.Event.ON_START -> {
+                    if (pausedByLifecycle && currentStreamUrl != null) {
+                        controller.resume()
+                        pausedByLifecycle = false
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
             registerKeyHandler(null)
             playerViewRef?.player = null
             controller.release()
@@ -244,8 +278,12 @@ fun TvLiveScreen(
                     PlayerView(ctx).apply {
                         useController = false
                         setKeepContentOnPlayerReset(true)
+                        resizeMode = resizeModes[resizeModeIdx].first
                         playerViewRef = this
                     }
+                },
+                update = { pv ->
+                    pv.resizeMode = resizeModes[resizeModeIdx].first
                 },
                 modifier = Modifier.fillMaxSize()
             )
@@ -337,6 +375,24 @@ fun TvLiveScreen(
                         else -> state.channels.filter { it.group.ifBlank { "未分组" } == selectedGroup }
                     }
                 }
+                val channelListState = rememberLazyListState()
+                val activeChannelFocusRequester = remember { FocusRequester() }
+                val targetFocusIdx = remember(filteredChannels, state.currentIndex) {
+                    val cur = state.channels.getOrNull(state.currentIndex)
+                    val matched = if (cur != null) {
+                        filteredChannels.indexOfFirst { it.number == cur.number && it.id == cur.id }
+                    } else -1
+                    if (matched >= 0) matched else 0
+                }
+                LaunchedEffect(showDrawer) {
+                    if (showDrawer && filteredChannels.isNotEmpty()) {
+                        runCatching { channelListState.scrollToItem(targetFocusIdx) }
+                        repeat(5) {
+                            delay(40L)
+                            if (runCatching { activeChannelFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
+                        }
+                    }
+                }
 
                 Row(
                     modifier = Modifier
@@ -355,6 +411,13 @@ fun TvLiveScreen(
                         modifier = Modifier.width(170.dp).fillMaxHeight(),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        item {
+                            TvActionButton(
+                                text = "比例: ${resizeModes[resizeModeIdx].second}",
+                                onClick = { resizeModeIdx = (resizeModeIdx + 1) % resizeModes.size },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                         items(groups) { g ->
                             TvActionButton(
                                 text = g,
@@ -366,28 +429,37 @@ fun TvLiveScreen(
                     }
 
                     LazyColumn(
+                        state = channelListState,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(filteredChannels, key = { "${it.number}_${it.id}" }) { ch ->
+                            val rowIdx = filteredChannels.indexOf(ch)
                             val globalIdx = state.channels.indexOf(ch)
                             val isFav = ch.streams.any { it in state.favoriteUrls }
                             val epg = state.epgMap[ch.name]
-                            TvFocusCard(
-                                onClick = {
-                                    viewModel.selectChannel(globalIdx)
-                                    showDrawer = false
-                                },
-                                modifier = Modifier.fillMaxWidth()
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Row(
+                                TvFocusCard(
+                                    onClick = {
+                                        viewModel.selectChannel(globalIdx)
+                                        showDrawer = false
+                                    },
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                        .weight(1f)
+                                        .then(
+                                            if (rowIdx == targetFocusIdx) Modifier.focusRequester(activeChannelFocusRequester)
+                                            else Modifier
+                                        )
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                                    ) {
                                         Text(
                                             text = "${ch.number}. ${ch.name}",
                                             color = if (globalIdx == state.currentIndex) ReelColors.Lamp else ReelColors.Paper,
@@ -406,11 +478,11 @@ fun TvLiveScreen(
                                             )
                                         }
                                     }
-                                    TvActionButton(
-                                        text = if (isFav) "★" else "☆",
-                                        onClick = { viewModel.toggleFavorite(ch) }
-                                    )
                                 }
+                                TvActionButton(
+                                    text = if (isFav) "★" else "☆",
+                                    onClick = { viewModel.toggleFavorite(ch) }
+                                )
                             }
                         }
                     }

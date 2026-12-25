@@ -40,6 +40,8 @@ data class TvSettingsUiState(
     val audioPassthroughEnabled: Boolean = true,
     val voiceEnhanceEnabled: Boolean = false,
     val vodPrefetchEnabled: Boolean = true,
+    val elderModeEnabled: Boolean = false,
+    val nightModeEnabled: Boolean = false,
     val homeSections: List<HomeSectionPref> = TvHomeSectionPolicy.TV_DEFAULT_SECTIONS,
     val deviceAudioSummary: String = "",
     val deviceOsSummary: String = "",
@@ -121,13 +123,19 @@ class TvSettingsViewModel @Inject constructor(
     val uiState: StateFlow<TvSettingsUiState> = combine(
         combine(repo.observeSourceConfigs(), repo.observeLiveSources(), repo.observeActiveLiveSourceId()) { a, b, c -> Triple(a, b, c) },
         combine(
-            prefs.launchDirectlyToLive,
-            prefs.liveChannelUpIsNext,
-            prefs.audioPassthroughEnabled,
-            prefs.voiceEnhanceEnabled,
-            prefs.vodPrefetchEnabled
-        ) { a, b, c, d, e ->
-            listOf(a, b, c, d, e)
+            combine(
+                prefs.launchDirectlyToLive,
+                prefs.liveChannelUpIsNext,
+                prefs.audioPassthroughEnabled
+            ) { a, b, c -> Triple(a, b, c) },
+            combine(
+                prefs.voiceEnhanceEnabled,
+                prefs.vodPrefetchEnabled,
+                prefs.tvElderModeEnabled,
+                prefs.nightModeEnabled
+            ) { d, e, f, g -> listOf(d, e, f, g) }
+        ) { (a, b, c), rest ->
+            listOf(a, b, c, rest[0], rest[1], rest[2], rest[3])
         },
         prefs.tvHomeSectionPrefs,
         combine(statusFlow, updateFlow, progressFlow, cacheSizeFlow, localBackupSummaryFlow) { s, u, p, c, b ->
@@ -143,6 +151,8 @@ class TvSettingsViewModel @Inject constructor(
             audioPassthroughEnabled = flags[2],
             voiceEnhanceEnabled = flags[3],
             vodPrefetchEnabled = flags[4],
+            elderModeEnabled = flags[5],
+            nightModeEnabled = flags[6],
             homeSections = TvHomeSectionPolicy.resolveSections(sections),
             deviceAudioSummary = audioSummary,
             deviceOsSummary = osSummary,
@@ -168,6 +178,18 @@ class TvSettingsViewModel @Inject constructor(
 
     fun toggleVoiceEnhance() = viewModelScope.launch {
         prefs.setVoiceEnhanceEnabled(!uiState.value.voiceEnhanceEnabled)
+    }
+
+    fun toggleElderMode() = viewModelScope.launch {
+        val next = !uiState.value.elderModeEnabled
+        prefs.setTvElderModeEnabled(next)
+        statusFlow.value = if (next) "已开启长辈极简模式：放大字体并防误删源" else "已关闭长辈极简模式"
+    }
+
+    fun toggleNightMode() = viewModelScope.launch {
+        val next = !uiState.value.nightModeEnabled
+        prefs.setNightModeEnabled(next)
+        statusFlow.value = if (next) "已开启深夜防炸耳动态压限" else "已关闭深夜防炸耳"
     }
 
     fun toggleVodPrefetch() = viewModelScope.launch {

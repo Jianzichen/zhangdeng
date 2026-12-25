@@ -1,7 +1,13 @@
 package com.reel.core.designsystem.component
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -15,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.runtime.*
@@ -39,6 +46,7 @@ import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.reel.core.designsystem.theme.ReelColors
+import com.reel.core.model.PosterUrlUpgrader
 
 @Composable
 fun SectionHeader(
@@ -78,49 +86,25 @@ fun SectionHeader(
     }
 }
 
-private fun upgradePosterUrl(raw: String): String {
-    val lower = raw.lowercase()
-    return when {
-        lower.contains("doubanio.com") -> raw
-            .replace("/view/photo/s_ratio_poster/", "/view/photo/l_ratio_poster/")
-            .replace("/view/photo/m_ratio_poster/", "/view/photo/l_ratio_poster/")
-            .replace("/view/photo/sqxs/", "/view/photo/l_ratio_poster/")
-            .replace("/view/subject/s/", "/view/subject/l/")
-            .replace("/view/subject/m/", "/view/subject/l/")
-        lower.contains("image.tmdb.org") -> raw
-            .replace("/w185/", "/w500/")
-            .replace("/w342/", "/w500/")
-        lower.contains("iqiyipic.com") || lower.contains("qiyipic.com") -> raw
-            .replace("_180_236.", "_480_640.")
-            .replace("_195_260.", "_480_640.")
-            .replace("_220_308.", "_480_640.")
-            .replace("_260_360.", "_480_640.")
-        lower.contains("qpic.cn") && lower.contains("vcover_vt_pic") -> raw
-            .replace(Regex("/(?:180|220|260|332)$"), "/0")
-        else -> raw
-    }
-}
-
 @Composable
-private fun rememberPosterRequest(
+fun rememberPosterRequest(
     url: String?,
-    referer: String?,
-    targetWidth: Int = 450,
-    targetHeight: Int = 675
+    referer: String? = null,
+    targetWidth: Int = 600,
+    targetHeight: Int = 900,
+    isBackdrop: Boolean = false
 ): ImageRequest? {
     if (url.isNullOrBlank()) return null
     val context = LocalContext.current
-    val upgradedUrl = remember(url) { upgradePosterUrl(url) }
+    val upgradedUrl = remember(url, isBackdrop) {
+        PosterUrlUpgrader.upgrade(url, isBackdrop = isBackdrop)
+    }
     val effectiveReferer = remember(upgradedUrl, referer) {
-        when {
-            !referer.isNullOrBlank() -> referer
-            upgradedUrl.contains("doubanio.com", ignoreCase = true) -> "https://movie.douban.com/"
-            else -> null
-        }
+        PosterUrlUpgrader.resolveReferer(upgradedUrl, referer)
     }
     return remember(upgradedUrl, effectiveReferer, targetWidth, targetHeight) {
         val headers = NetworkHeaders.Builder().apply {
-            add("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
+            add("User-Agent", PosterUrlUpgrader.DEFAULT_USER_AGENT)
             if (!effectiveReferer.isNullOrBlank()) add("Referer", effectiveReferer)
         }.build()
         ImageRequest.Builder(context)
@@ -135,6 +119,62 @@ private fun rememberPosterRequest(
 }
 
 @Composable
+private fun rememberRawImageRequest(
+    url: String?,
+    referer: String?,
+    targetWidth: Int,
+    targetHeight: Int
+): ImageRequest? {
+    if (url.isNullOrBlank()) return null
+    val context = LocalContext.current
+    val effectiveReferer = remember(url, referer) {
+        PosterUrlUpgrader.resolveReferer(url, referer)
+    }
+    return remember(url, effectiveReferer, targetWidth, targetHeight) {
+        val headers = NetworkHeaders.Builder().apply {
+            add("User-Agent", PosterUrlUpgrader.DEFAULT_USER_AGENT)
+            if (!effectiveReferer.isNullOrBlank()) add("Referer", effectiveReferer)
+        }.build()
+        ImageRequest.Builder(context)
+            .data(url)
+            .size(targetWidth, targetHeight)
+            .crossfade(180)
+            .httpHeaders(headers)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .build()
+    }
+}
+
+@Composable
+fun CinemaShimmerBox(
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 4.dp
+) {
+    val transition = rememberInfiniteTransition(label = "cinema_shimmer")
+    val shift by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 900f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1250, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "cinema_shimmer_shift"
+    )
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(Color(0xFF211B14), Color(0xFF33291E), Color(0xFF211B14)),
+                    start = Offset(shift - 320f, 0f),
+                    end = Offset(shift, 220f)
+                )
+            )
+    )
+}
+
+@Composable
 fun PosterImage(
     url: String?,
     contentDescription: String?,
@@ -144,8 +184,10 @@ fun PosterImage(
     referer: String? = null,
     fallbackTitle: String = contentDescription.orEmpty()
 ) {
-    var failed by remember(url) { mutableStateOf(false) }
-    val request = rememberPosterRequest(url, referer, targetWidth = 450, targetHeight = 675)
+    val chain = remember(url) { PosterUrlUpgrader.fallbackChain(url, isBackdrop = false) }
+    var attemptIdx by remember(url) { mutableIntStateOf(0) }
+    val activeUrl = chain.getOrNull(attemptIdx)
+    val request = rememberRawImageRequest(activeUrl, referer, targetWidth = 600, targetHeight = 900)
 
     Box(
         modifier = modifier
@@ -157,12 +199,12 @@ fun PosterImage(
                 )
             )
     ) {
-        if (request != null && !failed) {
+        if (request != null && attemptIdx < chain.size) {
             AsyncImage(
                 model = request,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
-                onError = { failed = true },
+                onError = { attemptIdx += 1 },
                 modifier = Modifier.fillMaxSize()
             )
         } else {
@@ -222,10 +264,16 @@ fun StillImage(
     contentDescription: String?,
     modifier: Modifier = Modifier,
     progress: Float? = null,
-    referer: String? = null
+    referer: String? = null,
+    fallbackUrl: String? = null
 ) {
-    var failed by remember(url) { mutableStateOf(false) }
-    val request = rememberPosterRequest(url, referer, targetWidth = 720, targetHeight = 405)
+    val chain = remember(url, fallbackUrl) {
+        (PosterUrlUpgrader.fallbackChain(url, isBackdrop = true) +
+            PosterUrlUpgrader.fallbackChain(fallbackUrl, isBackdrop = false)).distinct()
+    }
+    var attemptIdx by remember(url, fallbackUrl) { mutableIntStateOf(0) }
+    val activeUrl = chain.getOrNull(attemptIdx)
+    val request = rememberRawImageRequest(activeUrl, referer, targetWidth = 1280, targetHeight = 720)
 
     Box(
         modifier = modifier
@@ -237,12 +285,12 @@ fun StillImage(
                 )
             )
     ) {
-        if (request != null && !failed) {
+        if (request != null && attemptIdx < chain.size) {
             AsyncImage(
                 model = request,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
-                onError = { failed = true },
+                onError = { attemptIdx += 1 },
                 modifier = Modifier.fillMaxSize()
             )
         } else if (!contentDescription.isNullOrBlank()) {
@@ -258,6 +306,11 @@ fun StillImage(
             }
         }
         if (progress != null) {
+            val animProgress by animateFloatAsState(
+                targetValue = progress.coerceIn(0f, 1f),
+                animationSpec = tween(durationMillis = 420, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)),
+                label = "still_progress_fill"
+            )
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -268,7 +321,7 @@ fun StillImage(
                 Box(
                     modifier = Modifier
                         .fillMaxHeight()
-                        .fillMaxWidth(progress.coerceIn(0f, 1f))
+                        .fillMaxWidth(animProgress)
                         .background(ReelColors.Lamp)
                 )
             }
@@ -282,9 +335,10 @@ fun PosterCard(
     subtitle: String,
     posterUrl: String?,
     badge: String? = null,
+    reasonTag: String? = null,
     cloudBadge: Boolean = false,
     referer: String? = null,
-    width: Dp = 112.dp,
+    width: Dp? = 112.dp,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -297,7 +351,7 @@ fun PosterCard(
     )
     Column(
         modifier = modifier
-            .width(width)
+            .then(if (width != null) Modifier.width(width) else Modifier.fillMaxWidth())
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -332,6 +386,20 @@ fun PosterCard(
                 color = ReelColors.Dim,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (!reasonTag.isNullOrBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = reasonTag,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Medium,
+                color = ReelColors.Lamp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .background(ReelColors.Lamp.copy(alpha = 0.14f), RoundedCornerShape(3.dp))
+                    .padding(horizontal = 5.dp, vertical = 1.5.dp)
             )
         }
     }

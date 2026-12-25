@@ -1,7 +1,10 @@
 package com.reel.core.player
 
 import android.content.Context
+import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.LoudnessEnhancer
+import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
@@ -43,6 +46,7 @@ class ReelPlayerController(
 ) {
     private var _exoPlayer: ExoPlayer? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var dynamicsProcessing: DynamicsProcessing? = null
     private var activeAudioOptions: PlayerAudioOptions? = null
     private var activeVodOptions: VodPlaybackOptions = VodPlaybackOptions()
     private var activePrefetcher: HlsSegmentPrefetcher? = null
@@ -169,6 +173,9 @@ class ReelPlayerController(
                 .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
                 .setLoadControl(phoneLoadControl)
                 .build()
+                .apply {
+                    setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
+                }
         }
 
         // Adaptive TV VOD buffer scaled by device hardware tier (64MB Blu-ray / 32MB Smart TV / 16MB Operator STB)
@@ -216,6 +223,7 @@ class ReelPlayerController(
             .setAudioAttributes(audioAttributes, true)
             .build()
             .apply {
+                setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
                 if (profile.enableSeamlessFrameRateSwitch) {
                     videoChangeFrameRateStrategy = C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
                 }
@@ -496,7 +504,18 @@ class ReelPlayerController(
         return p.isPlaying
     }
 
+    fun pause() {
+        _exoPlayer?.pause()
+    }
+
+    fun resume() {
+        _exoPlayer?.play()
+    }
+
+    fun isPlaying(): Boolean = _exoPlayer?.isPlaying == true
+
     fun seekTo(positionMs: Long) {
+        activePrefetcher?.cancelInFlightOnSeek()
         rebufferMonitor.onUserSeek(android.os.SystemClock.elapsedRealtime())
         _exoPlayer?.seekTo(positionMs.coerceAtLeast(0L))
     }
@@ -517,6 +536,7 @@ class ReelPlayerController(
     @OptIn(UnstableApi::class)
     fun setVoiceEnhance(enabled: Boolean) {
         val p = _exoPlayer ?: return
+        activeAudioOptions = (activeAudioOptions ?: PlayerAudioOptions()).copy(voiceEnhanceEnabled = enabled)
         if (!enabled) {
             releaseLoudnessEnhancer()
             return
@@ -530,6 +550,185 @@ class ReelPlayerController(
                 this.enabled = true
             }
         }
+    }
+
+    /**
+     * Night-mode dynamic range compression: tames loud explosions while keeping dialogue clear.
+     * Uses DynamicsProcessing on API 28+; safely falls back to gentle LoudnessEnhancer boost on API < 28.
+     */
+    @OptIn(UnstableApi::class)
+    fun setNightMode(enabled: Boolean) {
+        val p = _exoPlayer ?: return
+        activeAudioOptions = (activeAudioOptions ?: PlayerAudioOptions()).copy(nightModeEnabled = enabled)
+        releaseDynamicsProcessing()
+        if (!enabled) return
+        val sessionId = p.audioSessionId
+        if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId == 0) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching {
+                val cfg = DynamicsProcessing.Config.Builder(
+                    DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                    /* channelCount = */ 2,
+                    /* preEqInUse = */ false, 0,
+                    /* mbcInUse = */ true, 2,
+                    /* postEqInUse = */ false, 0,
+                    /* limiterInUse = */ true
+                ).build()
+                val dp = DynamicsProcessing(0, sessionId, cfg)
+                val mbc = dp.getMbcByChannelIndex(0)
+                if (mbc.bandCount >= 1) {
+                    mbc.getBand(0).apply {
+                        isEnabled = true
+                        cutoffFrequency = 320f
+                        threshold = -22f
+                        ratio = 3.5f
+                        attackTime = 8f
+                        releaseTime = 140f
+                        postGain = 1.5f
+                    }
+                }
+                if (mbc.bandCount >= 2) {
+                    mbc.getBand(1).apply {
+                        isEnabled = true
+                        cutoffFrequency = 4000f
+                        threshold = -18f
+                        ratio = 2.8f
+                        attackTime = 5f
+                        releaseTime = 120f
+                        postGain = 3.0f
+                    }
+                }
+                dp.setMbcAllChannelsTo(mbc)
+                dp.setLimiterAllChannelsTo(
+                    DynamicsProcessing.Limiter(
+                        /* inUse = */ true,
+                        /* enabled = */ true,
+                        /* linkGroup = */ 0,
+                        /* attackTime = */ 2f,
+                        /* releaseTime = */ 60f,
+                        /* ratio = */ 10f,
+                        /* threshold = */ -6f,
+                        /* postGain = */ 0f
+                    )
+                )
+                dp.enabled = true
+                dynamicsProcessing = dp
+            }
+        } else {
+            setVoiceEnhance(true)
+        }
+    }
+
+    fun setVolume(volume: Float) {
+        _exoPlayer?.volume = volume.coerceIn(0f, 1f)
+    }
+
+    fun getSubtitleTracks(): List<SubtitleTrackInfo> {
+        val p = _exoPlayer ?: return emptyList()
+        val result = mutableListOf<SubtitleTrackInfo>()
+        p.currentTracks.groups.forEachIndexed { groupIdx, group ->
+            if (group.type != C.TRACK_TYPE_TEXT) return@forEachIndexed
+            for (trackIdx in 0 until group.length) {
+                val fmt = group.getTrackFormat(trackIdx)
+                val lang = fmt.language?.takeIf { it.isNotBlank() && it != "und" }.orEmpty()
+                val label = fmt.label?.takeIf(String::isNotBlank)
+                    ?: when {
+                        lang.startsWith("zh", ignoreCase = true) -> "中文"
+                        lang.startsWith("en", ignoreCase = true) -> "English"
+                        lang.isNotBlank() -> lang
+                        else -> "字幕 ${result.size + 1}"
+                    }
+                result += SubtitleTrackInfo(
+                    groupIndex = groupIdx,
+                    trackIndex = trackIdx,
+                    label = label,
+                    language = lang,
+                    isSelected = group.isTrackSelected(trackIdx)
+                )
+            }
+        }
+        return result
+    }
+
+    fun selectSubtitleTrack(groupIndex: Int, trackIndex: Int) {
+        val p = _exoPlayer ?: return
+        val group = p.currentTracks.groups.getOrNull(groupIndex) ?: return
+        if (trackIndex !in 0 until group.length) return
+        p.trackSelectionParameters = p.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, listOf(trackIndex)))
+            .build()
+    }
+
+    fun disableSubtitles() {
+        val p = _exoPlayer ?: return
+        p.trackSelectionParameters = p.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .build()
+    }
+
+    fun autoPreferChineseSubtitle() {
+        val tracks = getSubtitleTracks()
+        if (tracks.isEmpty()) return
+        val zh = tracks.firstOrNull {
+            it.language.startsWith("zh", ignoreCase = true) ||
+                it.language.equals("chi", ignoreCase = true) ||
+                it.language.equals("zho", ignoreCase = true) ||
+                it.label.contains("中") || it.label.contains("简") || it.label.contains("双语")
+        }
+        if (zh != null && !zh.isSelected) {
+            selectSubtitleTrack(zh.groupIndex, zh.trackIndex)
+        }
+    }
+
+    fun autoPreferChineseAudio(preferMandarin: Boolean) {
+        if (!preferMandarin) return
+        val tracks = getAudioTracks()
+        if (tracks.size <= 1) return
+        val zh = tracks.firstOrNull { t ->
+            val lbl = t.label.lowercase()
+            val isCantonese = lbl.contains("粤") || lbl.contains("yue") || lbl.contains("cantonese")
+            !isCantonese && (
+                lbl.contains("zh") || lbl.contains("chi") || lbl.contains("zho") || lbl.contains("cmn") ||
+                    lbl.contains("国语") || lbl.contains("普通话") || lbl.contains("中文") || lbl.contains("中配")
+                )
+        }
+        if (zh != null && !zh.isSelected) {
+            selectAudioTrack(zh.groupIndex, zh.trackIndex)
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    fun attachExternalSubtitle(
+        subtitleUri: Uri,
+        mimeType: String = MimeTypes.APPLICATION_SUBRIP,
+        label: String = "在线字幕",
+        language: String = "zh"
+    ) {
+        val p = _exoPlayer ?: return
+        val curItem = p.currentMediaItem ?: return
+        val pos = p.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = p.playWhenReady
+        val subCfg = Media3Item.SubtitleConfiguration.Builder(subtitleUri)
+            .setMimeType(mimeType)
+            .setLanguage(language)
+            .setLabel(label)
+            .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+            .build()
+        val updated = curItem.buildUpon()
+            .setSubtitleConfigurations(listOf(subCfg))
+            .build()
+        p.trackSelectionParameters = p.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .build()
+        p.setMediaItem(updated, pos)
+        p.prepare()
+        p.playWhenReady = wasPlaying
     }
 
     fun getAudioTracks(): List<AudioTrackInfo> {
@@ -620,10 +819,18 @@ class ReelPlayerController(
         loudnessEnhancer = null
     }
 
+    private fun releaseDynamicsProcessing() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching { dynamicsProcessing?.release() }
+        }
+        dynamicsProcessing = null
+    }
+
     fun release() {
         stopRebufferWatcher()
         closeActivePrefetcher()
         releaseLoudnessEnhancer()
+        releaseDynamicsProcessing()
         liveListener = null
         isWarmLivePlayer = false
         warmLiveAudioOptions = null

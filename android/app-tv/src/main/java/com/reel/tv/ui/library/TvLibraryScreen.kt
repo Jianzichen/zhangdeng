@@ -20,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalConfiguration
 import kotlinx.coroutines.delay
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -41,8 +42,10 @@ fun TvLibraryScreen(
     viewModel: TvLibraryViewModel = hiltViewModel()
 ) {
     val selected by viewModel.selectedCategory.collectAsState()
+    val sortByYear by viewModel.sortByYear.collectAsState()
     val items by viewModel.items.collectAsState()
     val firstItemFocusRequester = remember { FocusRequester() }
+    val isCompactTv = LocalConfiguration.current.screenHeightDp <= 600
 
     LaunchedEffect(enterContentTick) {
         if (enterContentTick > 0) {
@@ -78,6 +81,13 @@ fun TvLibraryScreen(
                     onClick = { viewModel.selectCategory(cat) }
                 )
             }
+            item(key = "sort_toggle") {
+                TvActionButton(
+                    text = if (sortByYear) "⇅ 最新年份" else "⇅ 默认热度",
+                    primary = sortByYear,
+                    onClick = viewModel::toggleSort
+                )
+            }
         }
 
         if (items.isEmpty()) {
@@ -90,9 +100,9 @@ fun TvLibraryScreen(
             )
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Fixed(5),
+                columns = GridCells.Fixed(if (isCompactTv) 4 else 5),
                 contentPadding = PaddingValues(top = 14.dp, bottom = TvOverscanPadding.BottomSafe, start = 12.dp, end = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (isCompactTv) 16.dp else 20.dp),
                 verticalArrangement = Arrangement.spacedBy(26.dp),
                 modifier = Modifier.fillMaxSize()
             ) {

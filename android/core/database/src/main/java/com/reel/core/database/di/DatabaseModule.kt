@@ -25,7 +25,8 @@ object DatabaseModule {
                 ReelDatabase.MIGRATION_3_4,
                 ReelDatabase.MIGRATION_4_5,
                 ReelDatabase.MIGRATION_5_6,
-                ReelDatabase.MIGRATION_6_7
+                ReelDatabase.MIGRATION_6_7,
+                ReelDatabase.MIGRATION_7_8
             )
             .fallbackToDestructiveMigration()
             .build()

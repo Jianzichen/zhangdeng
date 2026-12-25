@@ -24,10 +24,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlaylistAddCheck
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -46,8 +49,10 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import coil3.compose.AsyncImage
 import com.reel.core.designsystem.component.*
+import com.reel.core.designsystem.theme.CinemaMoodPalette
 import com.reel.core.designsystem.theme.ReelColors
 import com.reel.core.model.Episode
+import com.reel.core.model.EpisodeMatcher
 import com.reel.core.model.MediaKind
 import com.reel.core.model.PlayRoute
 import com.reel.core.model.RouteType
@@ -59,13 +64,17 @@ fun DetailScreen(
     mediaId: String,
     onBack: () -> Unit,
     onOpenSources: () -> Unit,
-    onPlay: (route: PlayRoute, episode: Episode, title: String, startPositionMs: Long) -> Unit,
+    onOpenFilm: (String) -> Unit = {},
+    onPlay: (route: PlayRoute, episode: Episode, title: String, startPositionMs: Long, posterUrl: String?, backdropUrl: String?) -> Unit,
     viewModel: DetailViewModel = hiltViewModel()
 ) {
     LaunchedEffect(mediaId) { viewModel.load(mediaId) }
     val state by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     var synopsisExpanded by remember { mutableStateOf(false) }
+    var showAddToListDialog by remember { mutableStateOf(false) }
+    var newListInput by remember { mutableStateOf("") }
+    var reverseEpisodes by remember { mutableStateOf(false) }
     val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
     LaunchedEffect(state.message) {
@@ -97,6 +106,11 @@ fun DetailScreen(
             bookmarkScale.snapTo(0.84f)
             bookmarkScale.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = 520f))
         }
+        val listBtnScale = remember { Animatable(1f) }
+        LaunchedEffect(state.inCustomListIds.isNotEmpty()) {
+            listBtnScale.snapTo(0.84f)
+            listBtnScale.animateTo(1f, spring(dampingRatio = 0.48f, stiffness = 520f))
+        }
         val topBarAlpha by remember {
             derivedStateOf {
                 if (listState.firstVisibleItemIndex > 0) 1f
@@ -127,17 +141,36 @@ fun DetailScreen(
                 }
                 Box(modifier = Modifier.fillMaxWidth()) {
                     Box(Modifier.fillMaxWidth().height(280.dp).background(ReelColors.Ink2)) {
-                        AsyncImage(
-                            model = film.backdropUrl ?: film.posterUrl,
-                            contentDescription = film.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    translationY = parallaxY
-                                    alpha = (1f - parallaxY / 360f).coerceIn(0.35f, 1f)
-                                }
+                        val wideBackdropReq = rememberPosterRequest(
+                            url = film.backdropUrl,
+                            referer = film.posterReferer,
+                            targetWidth = 1280,
+                            targetHeight = 720,
+                            isBackdrop = true
                         )
+                        if (wideBackdropReq != null) {
+                            AsyncImage(
+                                model = wideBackdropReq,
+                                contentDescription = film.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        translationY = parallaxY
+                                        alpha = (1f - parallaxY / 360f).coerceIn(0.35f, 1f)
+                                    }
+                            )
+                        } else {
+                            // Never stretch vertical poster into a wide banner: genre-matched cinema ambient glow instead
+                            val mood = remember(film.title, film.rawCategory, film.genres, film.kind) {
+                                CinemaMoodPalette.resolve(film.title, film.rawCategory, film.genres, film.kind)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(mood.radialBackdropBrush())
+                            )
+                        }
                         Box(
                             Modifier.fillMaxSize().background(
                                 Brush.verticalGradient(listOf(Color(0x6616130F), Color.Transparent, ReelColors.Ink))
@@ -164,7 +197,29 @@ fun DetailScreen(
                             }
                             Spacer(Modifier.height(6.dp))
                             val meta = listOfNotNull(film.year?.toString(), film.region.takeIf(String::isNotBlank), film.formattedDuration().takeIf(String::isNotBlank)).joinToString(" · ")
-                            if (meta.isNotBlank()) Text(meta, fontSize = 12.5.sp, color = ReelColors.Dim)
+                            val heroScore = film.primaryScore()
+                            if (heroScore != null || meta.isNotBlank()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (heroScore != null) {
+                                        val srcLabel = if (film.externalRatings.douban != null) "豆瓣" else "TMDB"
+                                        Text(
+                                            text = "★ %.1f %s".format(heroScore, srcLabel),
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = ReelColors.Lamp,
+                                            modifier = Modifier
+                                                .background(ReelColors.Lamp.copy(alpha = 0.16f), RoundedCornerShape(4.dp))
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    if (meta.isNotBlank()) {
+                                        Text(meta, fontSize = 12.5.sp, color = ReelColors.Dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
                             if (film.director.isNotBlank()) {
                                 Text("导演 ${film.director}", fontSize = 12.5.sp, color = ReelColors.Paper, modifier = Modifier.padding(top = 4.dp))
                             }
@@ -227,13 +282,10 @@ fun DetailScreen(
                         is RouteState.Ready -> {
                             val activeRoute = rs.routes[rs.selectedIndex]
                             val hist = state.watchHistory
-                            val resumeEp = if (hist != null && hist.positionMs > 0L) {
-                                activeRoute.episodes.firstOrNull { it.index == hist.episodeIndex }
-                                    ?: activeRoute.episodes.firstOrNull { it.name == hist.episodeName && hist.episodeName.isNotBlank() }
-                                    ?: activeRoute.episodes.firstOrNull()
-                            } else {
-                                activeRoute.episodes.firstOrNull()
-                            }
+                            val resumeIdx = if (hist != null && hist.positionMs > 0L) {
+                                EpisodeMatcher.resolveResumeIndex(activeRoute.episodes, hist.episodeName, hist.episodeIndex)
+                            } else 0
+                            val resumeEp = activeRoute.episodes.getOrNull(resumeIdx) ?: activeRoute.episodes.firstOrNull()
                             val resumePos = if (hist != null && hist.positionMs > 0L) hist.positionMs else 0L
                             Column {
                                 Surface(
@@ -244,7 +296,7 @@ fun DetailScreen(
                                         .height(48.dp)
                                         .lamplitPressable(scaleDown = 0.97f, hapticOnClick = true) {
                                             if (resumeEp != null) {
-                                                onPlay(activeRoute, resumeEp, film.title, resumePos)
+                                                onPlay(activeRoute, resumeEp, film.title, resumePos, film.posterUrl, film.backdropUrl)
                                             }
                                         }
                                 ) {
@@ -341,29 +393,94 @@ fun DetailScreen(
                             Spacer(Modifier.width(6.dp))
                             Text("离线缓存", color = ReelColors.Dim)
                         }
+                        val inAnyList = state.inCustomListIds.isNotEmpty()
+                        TextButton(onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showAddToListDialog = true
+                        }) {
+                            Icon(
+                                if (inAnyList) Icons.Default.PlaylistAddCheck else Icons.AutoMirrored.Filled.PlaylistAdd,
+                                contentDescription = null,
+                                tint = if (inAnyList) ReelColors.Lamp else ReelColors.Dim,
+                                modifier = Modifier.graphicsLayer {
+                                    scaleX = listBtnScale.value
+                                    scaleY = listBtnScale.value
+                                }
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                if (inAnyList) "已入片单" else "片单",
+                                color = if (inAnyList) ReelColors.Lamp else ReelColors.Dim
+                            )
+                        }
                     }
                 }
             }
 
-            // Episodes selector (when multi-episode)
+            // Episodes selector (when multi-episode; auto 20-ep chunk tabs when > 24 eps)
             if (ready != null) {
                 val activeRoute = ready.routes[ready.selectedIndex]
-                if (activeRoute.episodes.size > 1) {
+                val allEps = activeRoute.episodes
+                if (allEps.size > 1) {
+                    val useChunking = allEps.size > 24
+                    val chunkCount = if (useChunking) (allEps.size + 19) / 20 else 1
                     item {
-                        SectionHeader("选集", "共 ${activeRoute.episodes.size} 集")
+                        val matchedResumeIdx = remember(state.watchHistory, allEps) {
+                            val h = state.watchHistory
+                            if (h != null) EpisodeMatcher.resolveResumeIndex(allEps, h.episodeName, h.episodeIndex) else -1
+                        }
+                        val defaultChunk = remember(activeRoute.siteKey, activeRoute.vodId, allEps.size) {
+                            if (!useChunking) 0
+                            else {
+                                val hIdx = state.watchHistory?.let { h ->
+                                    EpisodeMatcher.resolveResumeIndex(allEps, h.episodeName, h.episodeIndex)
+                                } ?: 0
+                                (hIdx / 20).coerceIn(0, (chunkCount - 1).coerceAtLeast(0))
+                            }
+                        }
+                        var selectedChunk by remember(activeRoute.siteKey, activeRoute.vodId, defaultChunk) { mutableIntStateOf(defaultChunk) }
+                        val chunkSlice = if (useChunking) {
+                            val start = selectedChunk * 20
+                            val end = (start + 20).coerceAtMost(allEps.size)
+                            allEps.subList(start, end)
+                        } else allEps
+                        val displayedEps = if (reverseEpisodes) chunkSlice.reversed() else chunkSlice
+                        SectionHeader(
+                            title = "选集",
+                            subtitle = "共 ${allEps.size} 集 · ${if (reverseEpisodes) "正序" else "倒序"}",
+                            onSubtitleClick = { reverseEpisodes = !reverseEpisodes }
+                        )
+                        if (useChunking) {
+                            Spacer(Modifier.height(10.dp))
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 20.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                items(chunkCount) { cIdx ->
+                                    val from = cIdx * 20 + 1
+                                    val to = ((cIdx + 1) * 20).coerceAtMost(allEps.size)
+                                    SourceChip(
+                                        label = "$from-$to",
+                                        selected = cIdx == selectedChunk,
+                                        onClick = { selectedChunk = cIdx }
+                                    )
+                                }
+                            }
+                        }
                         Spacer(Modifier.height(12.dp))
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = 20.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            items(activeRoute.episodes, key = { it.index }) { ep ->
-                                val isResumeEp = state.watchHistory?.episodeIndex == ep.index
+                            items(displayedEps, key = { "${it.index}_${it.name}" }) { ep ->
+                                val globalIdx = EpisodeMatcher.indexOfEpisode(allEps, ep)
+                                val isResumeEp = matchedResumeIdx >= 0 && globalIdx == matchedResumeIdx
                                 Surface(
                                     color = if (isResumeEp) ReelColors.Lamp.copy(alpha = 0.16f) else ReelColors.Ink2,
                                     shape = RoundedCornerShape(4.dp),
                                     modifier = Modifier.lamplitPressable(scaleDown = 0.93f) {
                                         val pos = if (isResumeEp) state.watchHistory?.positionMs ?: 0L else 0L
-                                        onPlay(activeRoute, ep, film.title, pos)
+                                        onPlay(activeRoute, ep, film.title, pos, film.posterUrl, film.backdropUrl)
                                     }
                                 ) {
                                     Text(
@@ -435,6 +552,96 @@ fun DetailScreen(
                     }
                 }
             }
+
+            // N7: Similar / same-director playable recommendations
+            if (state.similarItems.isNotEmpty()) {
+                item {
+                    Spacer(Modifier.height(24.dp))
+                    SectionHeader("相似可播推荐", "${state.similarItems.size} 部")
+                    Spacer(Modifier.height(12.dp))
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(state.similarItems, key = { "sim:${it.media.id}" }) { rec ->
+                            val sim = rec.media
+                            PosterCard(
+                                title = sim.title,
+                                subtitle = listOfNotNull(sim.year?.toString(), sim.remarks.takeIf(String::isNotBlank)).joinToString(" · "),
+                                posterUrl = sim.posterUrl,
+                                badge = sim.remarks.takeIf(String::isNotBlank),
+                                reasonTag = rec.reason,
+                                referer = sim.posterReferer,
+                                onClick = { onOpenFilm(sim.id) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showAddToListDialog) {
+            AlertDialog(
+                onDismissRequest = { showAddToListDialog = false },
+                containerColor = ReelColors.Ink2,
+                title = { Text("加入私人片单", fontFamily = FontFamily.Serif, color = ReelColors.Paper) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        state.customLists.forEach { cl ->
+                            val isMember = cl.id in state.inCustomListIds
+                            Surface(
+                                color = if (isMember) ReelColors.Lamp.copy(alpha = 0.14f) else ReelColors.Ink,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, if (isMember) ReelColors.Lamp else ReelColors.Line),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        viewModel.addToCustomList(cl.id, cl.name)
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (isMember) {
+                                            Icon(Icons.Default.Check, contentDescription = null, tint = ReelColors.Lamp, modifier = Modifier.size(16.dp))
+                                        }
+                                        Text(cl.name, color = if (isMember) ReelColors.Lamp else ReelColors.Paper, fontSize = 14.sp)
+                                    }
+                                    Text(if (isMember) "已加入 · 点移出" else "${cl.itemCount} 部", color = if (isMember) ReelColors.Lamp else ReelColors.Dim, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = newListInput,
+                            onValueChange = { newListInput = it },
+                            placeholder = { Text("新建片单名称并加入", color = ReelColors.Faint) },
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = ReelColors.Paper,
+                                unfocusedTextColor = ReelColors.Paper,
+                                focusedBorderColor = ReelColors.Lamp,
+                                unfocusedBorderColor = ReelColors.Line
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showAddToListDialog = false }) { Text("关闭", color = ReelColors.Dim) }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        if (newListInput.isNotBlank()) {
+                            viewModel.createAndAddToCustomList(newListInput)
+                            newListInput = ""
+                        }
+                        showAddToListDialog = false
+                    }) { Text("新建并加入", color = ReelColors.Lamp, fontWeight = FontWeight.Bold) }
+                }
+            )
         }
 
         // Pinned translucent top bar that fades in smoothly as user scrolls past the backdrop
@@ -466,9 +673,29 @@ fun DetailScreen(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
-                    .padding(start = 6.dp, end = 16.dp)
+                    .weight(1f)
+                    .padding(start = 6.dp, end = 8.dp)
                     .graphicsLayer { alpha = topBarAlpha }
             )
+            if (topBarAlpha > 0.3f && ready != null && directIndices.isNotEmpty()) {
+                val activeRoute = ready.routes[ready.selectedIndex]
+                val hist = state.watchHistory
+                val quickEp = if (hist != null && hist.positionMs > 0L) {
+                    val qIdx = EpisodeMatcher.resolveResumeIndex(activeRoute.episodes, hist.episodeName, hist.episodeIndex)
+                    activeRoute.episodes.getOrNull(qIdx) ?: activeRoute.episodes.firstOrNull()
+                } else activeRoute.episodes.firstOrNull()
+                if (quickEp != null) {
+                    IconButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onPlay(activeRoute, quickEp, film.title, hist?.positionMs?.takeIf { it > 0L } ?: 0L, film.posterUrl, film.backdropUrl)
+                        },
+                        modifier = Modifier.graphicsLayer { alpha = topBarAlpha }
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = "播放", tint = ReelColors.Lamp)
+                    }
+                }
+            }
         }
         }
     }

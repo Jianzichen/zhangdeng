@@ -15,6 +15,9 @@ interface HistoryDao {
     @Query("SELECT * FROM watch_history WHERE mediaId = :mediaId LIMIT 1")
     suspend fun getByMediaId(mediaId: String): WatchHistoryEntity?
 
+    @Query("SELECT * FROM watch_history WHERE mediaId = :mediaId LIMIT 1")
+    fun observeByMediaId(mediaId: String): Flow<WatchHistoryEntity?>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: WatchHistoryEntity)
 
@@ -27,8 +30,17 @@ interface HistoryDao {
     @Query("SELECT * FROM skip_config WHERE mediaKey = :mediaKey LIMIT 1")
     suspend fun getSkipConfig(mediaKey: String): SkipConfigEntity?
 
+    @Query("SELECT * FROM skip_config")
+    suspend fun getAllSkipConfigs(): List<SkipConfigEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveSkipConfig(entity: SkipConfigEntity)
+
+    @Query("DELETE FROM skip_config WHERE mediaKey = :mediaKey")
+    suspend fun deleteSkipConfig(mediaKey: String)
+
+    @Query("UPDATE watch_history SET posterUrl = COALESCE(:posterUrl, posterUrl), backdropUrl = COALESCE(:backdropUrl, backdropUrl) WHERE mediaId = :mediaId")
+    suspend fun updatePoster(mediaId: String, posterUrl: String?, backdropUrl: String?)
 }
 
 @Dao
@@ -84,6 +96,9 @@ interface WatchlistDao {
     @Query("UPDATE watchlist SET latestRemarks = :latestRemarks, hasUpdate = :hasUpdate WHERE mediaId = :mediaId")
     suspend fun updateProgressStatus(mediaId: String, latestRemarks: String, hasUpdate: Boolean)
 
+    @Query("UPDATE watchlist SET posterUrl = COALESCE(:posterUrl, posterUrl) WHERE mediaId = :mediaId")
+    suspend fun updatePoster(mediaId: String, posterUrl: String?)
+
     @Query("UPDATE watchlist SET lastKnownRemarks = :seenRemarks, latestRemarks = :seenRemarks, hasUpdate = 0 WHERE mediaId = :mediaId")
     suspend fun markUpdateSeen(mediaId: String, seenRemarks: String)
 
@@ -99,14 +114,35 @@ interface CustomListDao {
     @Query("SELECT * FROM custom_lists ORDER BY createdAt DESC")
     fun observeLists(): Flow<List<CustomListEntity>>
 
+    @Query("SELECT * FROM custom_lists ORDER BY createdAt DESC")
+    suspend fun getAllLists(): List<CustomListEntity>
+
+    @Query("SELECT * FROM custom_list_items WHERE listId = :listId ORDER BY addedAt DESC")
+    fun observeItems(listId: Long): Flow<List<CustomListItemEntity>>
+
+    @Query("SELECT * FROM custom_list_items ORDER BY addedAt DESC")
+    suspend fun getAllItems(): List<CustomListItemEntity>
+
+    @Query("SELECT listId FROM custom_list_items WHERE mediaId = :mediaId")
+    fun observeListIdsForMedia(mediaId: String): Flow<List<Long>>
+
     @Query("SELECT COUNT(*) FROM custom_list_items WHERE listId = :listId")
     suspend fun countItems(listId: Long): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertList(entity: CustomListEntity): Long
 
+    @Query("DELETE FROM custom_lists WHERE id = :listId")
+    suspend fun deleteList(listId: Long)
+
+    @Query("DELETE FROM custom_list_items WHERE listId = :listId")
+    suspend fun deleteAllItemsInList(listId: Long)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun addItem(item: CustomListItemEntity)
+
+    @Query("DELETE FROM custom_list_items WHERE listId = :listId AND mediaId = :mediaId")
+    suspend fun removeItem(listId: Long, mediaId: String)
 }
 
 @Dao

@@ -25,7 +25,7 @@ import com.reel.core.database.entity.*
         TrendingMatchRecordEntity::class,
         LiveSourceEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class ReelDatabase : RoomDatabase() {
@@ -170,6 +170,13 @@ abstract class ReelDatabase : RoomDatabase() {
                         PRIMARY KEY(`id`)
                     )"""
                 )
+            }
+        }
+
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `watch_history` ADD COLUMN `routeFlag` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `watch_history` ADD COLUMN `rawPlayUrl` TEXT NOT NULL DEFAULT ''")
             }
         }
     }

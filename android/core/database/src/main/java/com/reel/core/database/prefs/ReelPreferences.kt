@@ -53,6 +53,13 @@ class ReelPreferences @Inject constructor(
         val SYNC_KNOWN_FAMILY_PEERS = stringPreferencesKey("lan_sync_known_family_peers")
         val UPDATE_MIRRORS_JSON = stringPreferencesKey("update_remote_mirrors_v1")
         val VOD_PREFETCH_ENABLED = booleanPreferencesKey("vod_hls_prefetch_enabled")
+        val TV_ELDER_MODE_ENABLED = booleanPreferencesKey("tv_elder_mode_enabled")
+        val SUBTITLE_FONT_SIZE_SP = androidx.datastore.preferences.core.floatPreferencesKey("subtitle_font_size_sp")
+        val SUBTITLE_BOTTOM_PADDING_DP = androidx.datastore.preferences.core.floatPreferencesKey("subtitle_bottom_padding_dp")
+        val SUBTITLE_BG_ALPHA = androidx.datastore.preferences.core.floatPreferencesKey("subtitle_bg_alpha")
+        val NIGHT_MODE_ENABLED = booleanPreferencesKey("player_night_mode_enabled")
+        val PHONE_VOICE_ENHANCE_ENABLED = booleanPreferencesKey("phone_voice_enhance_enabled")
+        val SYNC_TOMBSTONES_CUSTOM_LISTS = stringPreferencesKey("lan_sync_tombstones_custom_lists")
     }
 
     val activeSiteKey: Flow<String?> = context.reelDataStore.data.map { it[Keys.ACTIVE_SITE_KEY] }
@@ -293,6 +300,7 @@ class ReelPreferences @Inject constructor(
     private fun tombstoneKey(bucket: String): Preferences.Key<String> = when (bucket) {
         "history" -> Keys.SYNC_TOMBSTONES_HISTORY
         "watchlist" -> Keys.SYNC_TOMBSTONES_WATCHLIST
+        "custom_lists" -> Keys.SYNC_TOMBSTONES_CUSTOM_LISTS
         else -> Keys.SYNC_TOMBSTONES_SOURCES
     }
 
@@ -438,6 +446,54 @@ class ReelPreferences @Inject constructor(
             if (id.isNullOrBlank()) prefs.remove(Keys.ACTIVE_LIVE_SOURCE_ID)
             else prefs[Keys.ACTIVE_LIVE_SOURCE_ID] = id.trim()
         }
+    }
+
+    val tvElderModeEnabled: Flow<Boolean> = context.reelDataStore.data.map {
+        it[Keys.TV_ELDER_MODE_ENABLED] ?: false
+    }
+
+    suspend fun setTvElderModeEnabled(enabled: Boolean) {
+        context.reelDataStore.edit { it[Keys.TV_ELDER_MODE_ENABLED] = enabled }
+    }
+
+    val subtitleFontSizeSp: Flow<Float> = context.reelDataStore.data.map {
+        it[Keys.SUBTITLE_FONT_SIZE_SP] ?: 18f
+    }
+
+    suspend fun setSubtitleFontSizeSp(sp: Float) {
+        context.reelDataStore.edit { it[Keys.SUBTITLE_FONT_SIZE_SP] = sp.coerceIn(12f, 34f) }
+    }
+
+    val subtitleBottomPaddingDp: Flow<Float> = context.reelDataStore.data.map {
+        it[Keys.SUBTITLE_BOTTOM_PADDING_DP] ?: 28f
+    }
+
+    suspend fun setSubtitleBottomPaddingDp(dp: Float) {
+        context.reelDataStore.edit { it[Keys.SUBTITLE_BOTTOM_PADDING_DP] = dp.coerceIn(8f, 120f) }
+    }
+
+    val subtitleBgAlpha: Flow<Float> = context.reelDataStore.data.map {
+        it[Keys.SUBTITLE_BG_ALPHA] ?: 0.55f
+    }
+
+    suspend fun setSubtitleBgAlpha(alpha: Float) {
+        context.reelDataStore.edit { it[Keys.SUBTITLE_BG_ALPHA] = alpha.coerceIn(0f, 0.9f) }
+    }
+
+    val nightModeEnabled: Flow<Boolean> = context.reelDataStore.data.map {
+        it[Keys.NIGHT_MODE_ENABLED] ?: false
+    }
+
+    suspend fun setNightModeEnabled(enabled: Boolean) {
+        context.reelDataStore.edit { it[Keys.NIGHT_MODE_ENABLED] = enabled }
+    }
+
+    val phoneVoiceEnhanceEnabled: Flow<Boolean> = context.reelDataStore.data.map {
+        it[Keys.PHONE_VOICE_ENHANCE_ENABLED] ?: false
+    }
+
+    suspend fun setPhoneVoiceEnhanceEnabled(enabled: Boolean) {
+        context.reelDataStore.edit { it[Keys.PHONE_VOICE_ENHANCE_ENABLED] = enabled }
     }
 
     companion object {

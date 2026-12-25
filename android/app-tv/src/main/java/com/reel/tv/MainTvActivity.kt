@@ -1,10 +1,15 @@
 package com.reel.tv
 
+import android.content.Context
+import android.media.AudioManager
 import android.os.Bundle
 import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -101,10 +106,54 @@ class MainTvActivity : ComponentActivity() {
     private var globalBackHandler: (() -> Boolean)? = null
     private var recoverFocusHandler: (() -> Boolean)? = null
     @Volatile private var hasComposeFocus: Boolean = false
+    private val remoteSearchCommandState = mutableStateOf<Pair<Long, String>?>(null)
 
     @OptIn(ExperimentalFoundationApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // N10: Handle wireless remote keys & pushed search ONLY while MainTvActivity is foreground RESUMED
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                launch {
+                    lanSyncEngine.incomingRemoteKey.collect { cmd ->
+                        val upper = cmd.key.uppercase()
+                        if (upper == "VOL_UP" || upper == "VOL_DOWN") {
+                            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                            val dir = if (upper == "VOL_UP") AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
+                            am?.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, AudioManager.FLAG_SHOW_UI)
+                            return@collect
+                        }
+                        val keyCode = when (upper) {
+                            "UP" -> KeyEvent.KEYCODE_DPAD_UP
+                            "DOWN" -> KeyEvent.KEYCODE_DPAD_DOWN
+                            "LEFT" -> KeyEvent.KEYCODE_DPAD_LEFT
+                            "RIGHT" -> KeyEvent.KEYCODE_DPAD_RIGHT
+                            "OK" -> KeyEvent.KEYCODE_DPAD_CENTER
+                            "BACK" -> KeyEvent.KEYCODE_BACK
+                            "MENU" -> KeyEvent.KEYCODE_MENU
+                            "PLAY_PAUSE" -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                            else -> return@collect
+                        }
+                        runCatching {
+                            dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+                            dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+                        }
+                    }
+                }
+                launch {
+                    lanSyncEngine.pendingRemoteSearch.collect { cmd ->
+                        if (cmd != null) {
+                            lanSyncEngine.consumeRemoteSearch()
+                            val query = cmd.query.trim()
+                            if (query.isNotBlank()) {
+                                remoteSearchCommandState.value = System.nanoTime() to query
+                                Toast.makeText(this@MainTvActivity, "正在搜索：$query", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // Normalize logical canvas height to standard 720dp (1280x720dp on 16:9) across ALL TVs & 4K projectors.
         // Fixes 320dpi/640dpi projectors (like JMGO) where Android defaults to 960x540dp and blows up every UI element by 1.33x.
         val targetDensity = (resources.displayMetrics.heightPixels / 720f).coerceAtLeast(1.0f)
@@ -135,6 +184,10 @@ class MainTvActivity : ComponentActivity() {
         setContent {
             ReelTheme {
                 val pendingInvite by lanSyncEngine.pendingIncomingInvite.collectAsState()
+                val elderMode by prefs.tvElderModeEnabled.collectAsState(initial = false)
+                val effectiveDensity = remember(targetDensity, elderMode) {
+                    Density(density = targetDensity, fontScale = if (elderMode) 1.15f else 1.0f)
+                }
                 val tvScope = rememberCoroutineScope()
                 LaunchedEffect(Unit) {
                     lanSyncEngine.incomingHandoff.collect { req ->
@@ -164,17 +217,26 @@ class MainTvActivity : ComponentActivity() {
                                 context = this@MainTvActivity,
                                 mediaId = req.mediaId,
                                 routeIndex = 0,
-                                episodeIndex = req.episodeIndex
+                                episodeIndex = req.episodeIndex,
+                                title = req.title,
+                                siteKey = req.siteKey,
+                                siteName = req.siteName,
+                                routeFlag = req.routeFlag,
+                                vodId = req.vodId,
+                                rawPlayUrl = req.rawPlayUrl,
+                                episodeName = req.episodeName,
+                                startPositionMs = req.positionMs
                             )
                         )
                     }
                 }
                 CompositionLocalProvider(
-                    LocalDensity provides tvNormalizedDensity,
+                    LocalDensity provides effectiveDensity,
                     LocalBringIntoViewSpec provides fastTvBringIntoView
                 ) {
                     TvAppRoot(
                         prefs = prefs,
+                        remoteSearchCommand = remoteSearchCommandState.value,
                         registerScreenKeyHandler = { activeScreenKeyHandler = it },
                         registerGlobalBackHandler = { globalBackHandler = it },
                         registerFocusRecovery = { handler -> recoverFocusHandler = handler },
@@ -296,6 +358,7 @@ class MainTvActivity : ComponentActivity() {
 @Composable
 private fun TvAppRoot(
     prefs: ReelPreferences,
+    remoteSearchCommand: Pair<Long, String>? = null,
     registerScreenKeyHandler: (((KeyEvent) -> Boolean)?) -> Unit,
     registerGlobalBackHandler: (() -> Boolean) -> Unit,
     registerFocusRecovery: ((() -> Boolean)) -> Unit,
@@ -321,6 +384,14 @@ private fun TvAppRoot(
                 delay(50L)
                 if (runCatching { railFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
             }
+        }
+    }
+
+    LaunchedEffect(remoteSearchCommand) {
+        val query = remoteSearchCommand?.second?.trim().orEmpty()
+        if (query.isNotBlank()) {
+            detailMediaId = null
+            destination = TvDestination.SEARCH
         }
     }
 
@@ -419,10 +490,18 @@ private fun TvAppRoot(
                             onResumePlay = { hist ->
                                 context.startActivity(
                                     TvVodPlayerActivity.createIntent(
-                                        context,
-                                        hist.mediaId,
-                                        0,
-                                        hist.episodeIndex ?: 0
+                                        context = context,
+                                        mediaId = hist.mediaId,
+                                        routeIndex = 0,
+                                        episodeIndex = hist.episodeIndex ?: 0,
+                                        title = hist.title,
+                                        siteKey = hist.siteKey,
+                                        siteName = hist.siteName,
+                                        routeFlag = hist.routeFlag,
+                                        vodId = hist.vodId,
+                                        rawPlayUrl = hist.rawPlayUrl,
+                                        episodeName = hist.episodeName,
+                                        startPositionMs = hist.positionMs
                                     )
                                 )
                             },
@@ -430,6 +509,7 @@ private fun TvAppRoot(
                         )
                         TvDestination.SEARCH -> TvSearchScreen(
                             enterContentTick = enterContentTick,
+                            externalSearchCommand = remoteSearchCommand,
                             onOpenDetail = ::openDetail
                         )
                         TvDestination.LIBRARY -> TvLibraryScreen(
@@ -442,10 +522,18 @@ private fun TvAppRoot(
                             onResumePlay = { hist ->
                                 context.startActivity(
                                     TvVodPlayerActivity.createIntent(
-                                        context,
-                                        hist.mediaId,
-                                        0,
-                                        hist.episodeIndex ?: 0
+                                        context = context,
+                                        mediaId = hist.mediaId,
+                                        routeIndex = 0,
+                                        episodeIndex = hist.episodeIndex ?: 0,
+                                        title = hist.title,
+                                        siteKey = hist.siteKey,
+                                        siteName = hist.siteName,
+                                        routeFlag = hist.routeFlag,
+                                        vodId = hist.vodId,
+                                        rawPlayUrl = hist.rawPlayUrl,
+                                        episodeName = hist.episodeName,
+                                        startPositionMs = hist.positionMs
                                     )
                                 )
                             }

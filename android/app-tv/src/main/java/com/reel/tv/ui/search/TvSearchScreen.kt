@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -72,6 +73,7 @@ private val TV_KEYS = listOf(
 @Composable
 fun TvSearchScreen(
     enterContentTick: Int = 0,
+    externalSearchCommand: Pair<Long, String>? = null,
     onOpenDetail: (String) -> Unit,
     viewModel: TvSearchViewModel = hiltViewModel()
 ) {
@@ -92,6 +94,13 @@ fun TvSearchScreen(
                 delay(45L)
                 if (runCatching { firstItemFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
             }
+        }
+    }
+
+    LaunchedEffect(externalSearchCommand) {
+        val query = externalSearchCommand?.second?.trim().orEmpty()
+        if (query.isNotBlank()) {
+            viewModel.submitSearch(query)
         }
     }
 
@@ -301,21 +310,24 @@ fun TvSearchScreen(
             }
 
             val displayItems = if (showingTrending) state.trending else state.results
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
-                contentPadding = PaddingValues(top = 10.dp, bottom = TvOverscanPadding.BottomSafe, start = 10.dp, end = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(20.dp),
-                verticalArrangement = Arrangement.spacedBy(24.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                items(displayItems, key = { it.id }) { item ->
-                    TvPosterCard(
-                        item = item,
-                        onClick = {
-                            viewModel.cacheMedia(item)
-                            onOpenDetail(item.id)
-                        }
-                    )
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val columns = if (maxWidth < 620.dp) 2 else 3
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(columns),
+                    contentPadding = PaddingValues(top = 10.dp, bottom = TvOverscanPadding.BottomSafe, start = 10.dp, end = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(24.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(displayItems, key = { it.id }) { item ->
+                        TvPosterCard(
+                            item = item,
+                            onClick = {
+                                viewModel.cacheMedia(item)
+                                onOpenDetail(item.id)
+                            }
+                        )
+                    }
                 }
             }
         }

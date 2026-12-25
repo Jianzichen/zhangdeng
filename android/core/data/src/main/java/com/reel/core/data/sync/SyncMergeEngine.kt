@@ -52,19 +52,61 @@ object SyncMergeEngine {
             val l = localMap[key]
             val r = remoteMap[key]
             val delAt = tombstones[key] ?: 0L
-            val winner = when {
-                l != null && r != null -> if (r.updatedAt > l.updatedAt) r else l
+            val winner: SyncHistoryRecord? = when {
+                l != null && r != null -> {
+                    val (primary, secondary) = if (r.updatedAt > l.updatedAt) (r to l) else (l to r)
+                    mergeHistoryFields(primary, secondary)
+                }
                 r != null -> r
                 else -> l
             }
             if (winner == null) continue
             if (delAt > winner.updatedAt) {
                 if (l != null) deletes += key
-            } else if (l == null || winner.updatedAt > l.updatedAt || (winner === r && r != l && r.updatedAt == l.updatedAt)) {
-                if (winner != l) upserts += winner
+            } else if (l == null || winner != l) {
+                upserts += winner
             }
         }
         return HistoryMergeResult(upserts, deletes, tombstones)
+    }
+
+    /**
+     * Three-tier safe non-blank field preservation so newer sparse records never wipe
+     * valid covers, and episode-scoped rawPlayUrl NEVER leaks across episodes or sites.
+     */
+    private fun mergeHistoryFields(primary: SyncHistoryRecord, secondary: SyncHistoryRecord): SyncHistoryRecord {
+        val mergedPoster = primary.posterUrl?.takeIf { it.isNotBlank() }
+            ?: secondary.posterUrl?.takeIf { it.isNotBlank() }
+        val mergedBackdrop = primary.backdropUrl?.takeIf { it.isNotBlank() }
+            ?: secondary.backdropUrl?.takeIf { it.isNotBlank() }
+
+        val sameSite = primary.siteKey.isNotBlank() && primary.siteKey == secondary.siteKey
+        val mergedSiteName = if (sameSite) primary.siteName.ifBlank { secondary.siteName } else primary.siteName
+        val mergedVodId = if (sameSite) primary.vodId.ifBlank { secondary.vodId } else primary.vodId
+        val mergedRouteFlag = if (sameSite) primary.routeFlag.ifBlank { secondary.routeFlag } else primary.routeFlag
+
+        val compatibleFlag = primary.routeFlag.isBlank() ||
+            secondary.routeFlag.isBlank() ||
+            primary.routeFlag == secondary.routeFlag
+        val sameEpisode = if (primary.episodeName.isNotBlank() && secondary.episodeName.isNotBlank()) {
+            primary.episodeName == secondary.episodeName
+        } else {
+            primary.episodeIndex != null && primary.episodeIndex == secondary.episodeIndex
+        }
+        val mergedRawUrl = if (sameSite && compatibleFlag && sameEpisode) {
+            primary.rawPlayUrl.ifBlank { secondary.rawPlayUrl }
+        } else {
+            primary.rawPlayUrl
+        }
+
+        return primary.copy(
+            posterUrl = mergedPoster,
+            backdropUrl = mergedBackdrop,
+            siteName = mergedSiteName,
+            vodId = mergedVodId,
+            routeFlag = mergedRouteFlag,
+            rawPlayUrl = mergedRawUrl
+        )
     }
 
     fun mergeWatchlist(
@@ -85,16 +127,21 @@ object SyncMergeEngine {
             val l = localMap[key]
             val r = remoteMap[key]
             val delAt = tombstones[key] ?: 0L
-            val winner = when {
-                l != null && r != null -> if (r.addedAt > l.addedAt) r else l
+            val winner: SyncWatchlistRecord? = when {
+                l != null && r != null -> {
+                    val (primary, secondary) = if (r.addedAt > l.addedAt) (r to l) else (l to r)
+                    val mergedPoster = primary.posterUrl?.takeIf { it.isNotBlank() }
+                        ?: secondary.posterUrl?.takeIf { it.isNotBlank() }
+                    primary.copy(posterUrl = mergedPoster)
+                }
                 r != null -> r
                 else -> l
             }
             if (winner == null) continue
             if (delAt > winner.addedAt) {
                 if (l != null) deletes += key
-            } else if (l == null || winner.addedAt > l.addedAt) {
-                if (winner != l) upserts += winner
+            } else if (l == null || winner != l) {
+                upserts += winner
             }
         }
         return WatchlistMergeResult(upserts, deletes, tombstones)
@@ -171,6 +218,44 @@ object SyncMergeEngine {
         }
         val merged = ordered + missing
         return if (merged == local) null else merged
+    }
+
+    fun mergeSkipConfigs(
+        local: List<SyncSkipConfig>,
+        remote: List<SyncSkipConfig>
+    ): List<SyncSkipConfig> {
+        if (remote.isEmpty()) return emptyList()
+        val localMap = local.associateBy { it.mediaKey }
+        return remote.filter { r ->
+            val l = localMap[r.mediaKey]
+            l == null || (l != r && (r.introSeconds > 0 || r.outroSeconds > 0))
+        }
+    }
+
+    fun mergeCustomLists(
+        local: List<SyncCustomList>,
+        remote: List<SyncCustomList>
+    ): List<SyncCustomList> {
+        if (remote.isEmpty()) return emptyList()
+        val localByName = local.associateBy { it.name.trim().lowercase() }
+        val result = mutableListOf<SyncCustomList>()
+        for (r in remote) {
+            val key = r.name.trim().lowercase()
+            if (key.isEmpty()) continue
+            val l = localByName[key]
+            if (l == null) {
+                result += r
+            } else {
+                val mergedItems = (l.items + r.items)
+                    .groupBy { it.mediaId }
+                    .map { (_, grp) -> grp.maxByOrNull { it.addedAt }!! }
+                    .sortedByDescending { it.addedAt }
+                if (mergedItems.size > l.items.size) {
+                    result += l.copy(items = mergedItems)
+                }
+            }
+        }
+        return result
     }
 
     private fun mergeTombstones(a: Map<String, Long>, b: Map<String, Long>): Map<String, Long> {

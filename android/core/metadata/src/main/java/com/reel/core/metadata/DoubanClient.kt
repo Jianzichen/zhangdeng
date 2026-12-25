@@ -23,13 +23,8 @@ class DoubanClient @Inject constructor(
 
         fun upgradePosterUrl(url: String?): String? {
             if (url.isNullOrBlank()) return url
-            if (!url.contains("doubanio.com", ignoreCase = true)) return url
-            return url
-                .replace("/view/photo/s_ratio_poster/", "/view/photo/l_ratio_poster/")
-                .replace("/view/photo/m_ratio_poster/", "/view/photo/l_ratio_poster/")
-                .replace("/view/photo/sqxs/", "/view/photo/l_ratio_poster/")
-                .replace("/view/subject/s/", "/view/subject/l/")
-                .replace("/view/subject/m/", "/view/subject/l/")
+            val upgraded = com.reel.core.model.PosterUrlUpgrader.upgrade(url, isBackdrop = false)
+            return upgraded.ifBlank { url }
         }
     }
 

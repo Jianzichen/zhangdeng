@@ -47,7 +47,9 @@ data class SyncHistoryRecord(
     val episodeName: String = "",
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
-    val updatedAt: Long = 0L
+    val updatedAt: Long = 0L,
+    val routeFlag: String = "",
+    val rawPlayUrl: String = ""
 ) {
     fun toEntity(): WatchHistoryEntity = WatchHistoryEntity(
         mediaId = mediaId,
@@ -61,7 +63,9 @@ data class SyncHistoryRecord(
         episodeName = episodeName,
         positionMs = positionMs,
         durationMs = durationMs,
-        updatedAt = updatedAt
+        updatedAt = updatedAt,
+        routeFlag = routeFlag,
+        rawPlayUrl = rawPlayUrl
     )
 
     companion object {
@@ -77,7 +81,9 @@ data class SyncHistoryRecord(
             episodeName = e.episodeName,
             positionMs = e.positionMs,
             durationMs = e.durationMs,
-            updatedAt = e.updatedAt
+            updatedAt = e.updatedAt,
+            routeFlag = e.routeFlag,
+            rawPlayUrl = e.rawPlayUrl
         )
     }
 }
@@ -190,8 +196,51 @@ data class SyncHomeSectionsPayload(
 }
 
 @Serializable
+data class SyncSkipConfig(
+    val mediaKey: String,
+    val introSeconds: Int = 0,
+    val outroSeconds: Int = 0
+)
+
+@Serializable
+data class SyncCustomListItem(
+    val mediaId: String,
+    val title: String,
+    val posterUrl: String? = null,
+    val addedAt: Long = 0L
+)
+
+@Serializable
+data class SyncCustomList(
+    val name: String,
+    val createdAt: Long = 0L,
+    val items: List<SyncCustomListItem> = emptyList()
+)
+
+@Serializable
+data class SubtitlePushPayload(
+    val title: String,
+    val lang: String = "zh",
+    val format: String = "srt",
+    val content: String,
+    val sentAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class RemoteKeyCommand(
+    val key: String, // "UP" | "DOWN" | "LEFT" | "RIGHT" | "OK" | "BACK" | "HOME" | "MENU" | "PLAY_PAUSE" | "VOL_UP" | "VOL_DOWN"
+    val sentAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class RemoteSearchCommand(
+    val query: String,
+    val sentAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
 data class LamplitSyncSnapshot(
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = 2,
     val exportedAt: Long = System.currentTimeMillis(),
     val deviceId: String = "",
     val deviceName: String = "",
@@ -202,6 +251,8 @@ data class LamplitSyncSnapshot(
     val watchlistTombstones: Map<String, Long> = emptyMap(),
     val sources: List<SyncSourceRecord> = emptyList(),
     val sourceTombstones: Map<String, Long> = emptyMap(),
+    val skipConfigs: List<SyncSkipConfig> = emptyList(),
+    val customLists: List<SyncCustomList> = emptyList(),
     val homeSections: SyncHomeSectionsPayload? = null,
     val overwriteSources: Boolean = false
 )
@@ -221,6 +272,8 @@ data class HandoffPlayRequest(
     val episodeName: String = "",
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
+    val routeFlag: String = "",
+    val rawPlayUrl: String = "",
     val sentAt: Long = System.currentTimeMillis()
 )
 

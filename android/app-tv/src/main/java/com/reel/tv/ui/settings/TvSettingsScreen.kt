@@ -271,13 +271,15 @@ fun TvSettingsScreen(
                                     subtitle = "${cfg.sites.size} 个站点 · ${cfg.url.take(48)}",
                                     isActive = cfg.isActive,
                                     onActivate = { viewModel.activateVodConfig(cfg.id) },
-                                    onDelete = {
-                                        // Keep focus inside Settings page after row removal (never jump to left rail)
-                                        runCatching { rightPaneFirstRequester.requestFocus() }
-                                        viewModel.deleteVodConfig(cfg.id)
-                                        scope.launch {
-                                            delay(60L)
+                                    onDelete = if (state.elderModeEnabled) null else {
+                                        {
+                                            // Keep focus inside Settings page after row removal (never jump to left rail)
                                             runCatching { rightPaneFirstRequester.requestFocus() }
+                                            viewModel.deleteVodConfig(cfg.id)
+                                            scope.launch {
+                                                delay(60L)
+                                                runCatching { rightPaneFirstRequester.requestFocus() }
+                                            }
                                         }
                                     }
                                 )
@@ -304,12 +306,14 @@ fun TvSettingsScreen(
                                 subtitle = if (live.isLocalFile) "本地上传列表" else live.urlOrFilePath.take(52),
                                 isActive = state.activeLiveSourceId == live.id,
                                 onActivate = { viewModel.selectLiveSource(live.id) },
-                                onDelete = {
-                                    runCatching { defaultLiveFocusRequester.requestFocus() }
-                                    viewModel.deleteLiveSource(live.id)
-                                    scope.launch {
-                                        delay(60L)
+                                onDelete = if (state.elderModeEnabled) null else {
+                                    {
                                         runCatching { defaultLiveFocusRequester.requestFocus() }
+                                        viewModel.deleteLiveSource(live.id)
+                                        scope.launch {
+                                            delay(60L)
+                                            runCatching { defaultLiveFocusRequester.requestFocus() }
+                                        }
                                     }
                                 }
                             )
@@ -335,6 +339,14 @@ fun TvSettingsScreen(
                                 onToggle = viewModel::toggleLiveChannelUpIsNext
                             )
                         }
+                        item {
+                            ToggleSettingRow(
+                                title = "长辈极简模式",
+                                description = "放大文字字号、锁定防误删影视源，优先展示直播与常看剧集",
+                                enabled = state.elderModeEnabled,
+                                onToggle = viewModel::toggleElderMode
+                            )
+                        }
                     }
 
                     SettingsCategory.AUDIO -> {
@@ -357,6 +369,14 @@ fun TvSettingsScreen(
                                 description = "提升人物对白清晰度、缓和爆炸等过大音量反差，适合客厅夜间观影",
                                 enabled = state.voiceEnhanceEnabled,
                                 onToggle = viewModel::toggleVoiceEnhance
+                            )
+                        }
+                        item {
+                            ToggleSettingRow(
+                                title = "深夜防炸耳（动态压限）",
+                                description = "自动压低突发的爆炸与配乐峰值，保持对白音量平稳",
+                                enabled = state.nightModeEnabled,
+                                onToggle = viewModel::toggleNightMode
                             )
                         }
                     }
@@ -456,13 +476,15 @@ fun TvSettingsScreen(
                             )
                         }
                         item { SubHeader("存储清理与版本更新") }
-                        item {
-                            ActionSettingRow(
-                                title = "清理缓存",
-                                description = "当前图片与临时缓存：${state.cacheSizeText}（清理不会删除影视源、追剧和观看历史）",
-                                buttonText = "立即清理",
-                                onClick = viewModel::clearCache
-                            )
+                        if (!state.elderModeEnabled) {
+                            item {
+                                ActionSettingRow(
+                                    title = "清理缓存",
+                                    description = "当前图片与临时缓存：${state.cacheSizeText}（清理不会删除影视源、追剧和观看历史）",
+                                    buttonText = "立即清理",
+                                    onClick = viewModel::clearCache
+                                )
+                            }
                         }
                         item {
                             ActionSettingRow(

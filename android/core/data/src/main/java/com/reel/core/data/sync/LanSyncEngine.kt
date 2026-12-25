@@ -5,9 +5,13 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.util.Log
+import com.reel.core.database.dao.CustomListDao
 import com.reel.core.database.dao.HistoryDao
 import com.reel.core.database.dao.SourceConfigDao
 import com.reel.core.database.dao.WatchlistDao
+import com.reel.core.database.entity.CustomListEntity
+import com.reel.core.database.entity.CustomListItemEntity
+import com.reel.core.database.entity.SkipConfigEntity
 import com.reel.core.database.prefs.ReelPreferences
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -73,6 +77,7 @@ class LanSyncEngine @Inject constructor(
     private val historyDao: HistoryDao,
     private val watchlistDao: WatchlistDao,
     private val sourceConfigDao: SourceConfigDao,
+    private val customListDao: CustomListDao,
     private val prefs: ReelPreferences,
     private val okHttpClient: OkHttpClient
 ) {
@@ -88,6 +93,22 @@ class LanSyncEngine @Inject constructor(
 
     private val _incomingHandoff = MutableSharedFlow<HandoffPlayRequest>(extraBufferCapacity = 4)
     val incomingHandoff: SharedFlow<HandoffPlayRequest> = _incomingHandoff.asSharedFlow()
+
+    private val _incomingSubtitlePush = MutableSharedFlow<SubtitlePushPayload>(extraBufferCapacity = 4)
+    val incomingSubtitlePush: SharedFlow<SubtitlePushPayload> = _incomingSubtitlePush.asSharedFlow()
+
+    private val _incomingRemoteKey = MutableSharedFlow<RemoteKeyCommand>(extraBufferCapacity = 16)
+    val incomingRemoteKey: SharedFlow<RemoteKeyCommand> = _incomingRemoteKey.asSharedFlow()
+
+    private val _incomingRemoteSearch = MutableSharedFlow<RemoteSearchCommand>(extraBufferCapacity = 4)
+    val incomingRemoteSearch: SharedFlow<RemoteSearchCommand> = _incomingRemoteSearch.asSharedFlow()
+
+    private val _pendingRemoteSearch = MutableStateFlow<RemoteSearchCommand?>(null)
+    val pendingRemoteSearch: StateFlow<RemoteSearchCommand?> = _pendingRemoteSearch.asStateFlow()
+
+    fun consumeRemoteSearch() {
+        _pendingRemoteSearch.value = null
+    }
 
     private val _incomingInvite = MutableSharedFlow<FamilyInviteRequest>(extraBufferCapacity = 4)
     val incomingInvite: SharedFlow<FamilyInviteRequest> = _incomingInvite.asSharedFlow()
@@ -491,6 +512,58 @@ class LanSyncEngine @Inject constructor(
             }
         }
 
+    suspend fun sendSubtitlePush(peer: SyncPeer, payload: SubtitlePushPayload): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val st = _uiState.value
+                require(st.familyId.isNotBlank() && st.familySecret.isNotBlank()) { "请先加入同一家庭同步组" }
+                val body = json.encodeToString(payload).toRequestBody(JSON_MEDIA_TYPE)
+                val req = Request.Builder()
+                    .url("http://${peer.host}:${peer.port}/sync/push-subtitle")
+                    .header("X-Lamplit-Family", st.familyId)
+                    .header("X-Lamplit-Token", st.familySecret)
+                    .post(body)
+                    .build()
+                syncHttpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) error("字幕推送失败 (HTTP ${resp.code})")
+                }
+            }
+        }
+
+    suspend fun sendRemoteKey(peer: SyncPeer, key: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val st = _uiState.value
+                val body = json.encodeToString(RemoteKeyCommand(key = key)).toRequestBody(JSON_MEDIA_TYPE)
+                val req = Request.Builder()
+                    .url("http://${peer.host}:${peer.port}/remote/key")
+                    .header("X-Lamplit-Family", st.familyId)
+                    .header("X-Lamplit-Token", st.familySecret)
+                    .post(body)
+                    .build()
+                syncHttpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) error("按键发送失败 (HTTP ${resp.code})")
+                }
+            }
+        }
+
+    suspend fun sendRemoteSearch(peer: SyncPeer, query: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val st = _uiState.value
+                val body = json.encodeToString(RemoteSearchCommand(query = query)).toRequestBody(JSON_MEDIA_TYPE)
+                val req = Request.Builder()
+                    .url("http://${peer.host}:${peer.port}/remote/search")
+                    .header("X-Lamplit-Family", st.familyId)
+                    .header("X-Lamplit-Token", st.familySecret)
+                    .post(body)
+                    .build()
+                syncHttpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) error("搜索词推送失败 (HTTP ${resp.code})")
+                }
+            }
+        }
+
     suspend fun exportBackupJson(): String = withContext(Dispatchers.IO) {
         val snap = buildLocalSnapshot(overwriteSources = false)
         prettyJson.encodeToString(snap)
@@ -511,11 +584,25 @@ class LanSyncEngine @Inject constructor(
         val histories = historyDao.getAll().map { SyncHistoryRecord.fromEntity(it) }
         val watchlist = watchlistDao.getAll().map { SyncWatchlistRecord.fromEntity(it) }
         val sources = sourceConfigDao.getAll().map { SyncSourceRecord.fromEntity(it) }
+        val skipConfigs = historyDao.getAllSkipConfigs().map {
+            SyncSkipConfig(it.mediaKey, it.introSeconds, it.outroSeconds)
+        }
+        val allLists = customListDao.getAllLists()
+        val itemsByList = customListDao.getAllItems().groupBy { it.listId }
+        val customLists = allLists.map { l ->
+            SyncCustomList(
+                name = l.name,
+                createdAt = l.createdAt,
+                items = itemsByList[l.id].orEmpty().map {
+                    SyncCustomListItem(it.mediaId, it.title, it.posterUrl, it.addedAt)
+                }
+            )
+        }
         val homePrefs = if (isTv) prefs.tvHomeSectionPrefs.first() else prefs.homeSectionPrefs.first()
         val homeUpdatedAt = if (isTv) prefs.getTvHomeSectionPrefsUpdatedAt() else prefs.getHomeSectionPrefsUpdatedAt()
 
         return LamplitSyncSnapshot(
-            schemaVersion = 1,
+            schemaVersion = 2,
             exportedAt = System.currentTimeMillis(),
             deviceId = st.deviceId,
             deviceName = st.deviceName,
@@ -526,6 +613,8 @@ class LanSyncEngine @Inject constructor(
             watchlistTombstones = prefs.getTombstones("watchlist"),
             sources = sources,
             sourceTombstones = prefs.getTombstones("sources"),
+            skipConfigs = skipConfigs,
+            customLists = customLists,
             homeSections = SyncHomeSectionsPayload.fromPrefs(homePrefs, homeUpdatedAt, currentDeviceType),
             overwriteSources = overwriteSources
         )
@@ -573,7 +662,45 @@ class LanSyncEngine @Inject constructor(
             _sourcesChangedTick.value += 1
         }
 
-        // 4. Home sections (TV preserves local short_drama red line)
+        // 4. Skip intro/outro configs
+        val localSkips = historyDao.getAllSkipConfigs().map {
+            SyncSkipConfig(it.mediaKey, it.introSeconds, it.outroSeconds)
+        }
+        SyncMergeEngine.mergeSkipConfigs(localSkips, remote.skipConfigs).forEach { sc ->
+            historyDao.saveSkipConfig(SkipConfigEntity(sc.mediaKey, sc.introSeconds, sc.outroSeconds))
+        }
+
+        // 5. Custom lists
+        val localListsRaw = customListDao.getAllLists()
+        val localItemsByList = customListDao.getAllItems().groupBy { it.listId }
+        val localListsSync = localListsRaw.map { l ->
+            SyncCustomList(
+                name = l.name,
+                createdAt = l.createdAt,
+                items = localItemsByList[l.id].orEmpty().map {
+                    SyncCustomListItem(it.mediaId, it.title, it.posterUrl, it.addedAt)
+                }
+            )
+        }
+        SyncMergeEngine.mergeCustomLists(localListsSync, remote.customLists).forEach { merged ->
+            val existing = localListsRaw.firstOrNull { it.name.trim().equals(merged.name.trim(), ignoreCase = true) }
+            val listId = existing?.id ?: customListDao.insertList(
+                CustomListEntity(name = merged.name.trim(), createdAt = merged.createdAt.takeIf { it > 0 } ?: System.currentTimeMillis())
+            )
+            merged.items.forEach { itItem ->
+                customListDao.addItem(
+                    CustomListItemEntity(
+                        listId = listId,
+                        mediaId = itItem.mediaId,
+                        title = itItem.title,
+                        posterUrl = itItem.posterUrl,
+                        addedAt = itItem.addedAt
+                    )
+                )
+            }
+        }
+
+        // 6. Home sections (TV preserves local short_drama red line)
         val localSections = if (isTv) prefs.tvHomeSectionPrefs.first() else prefs.homeSectionPrefs.first()
         val localSecUpdatedAt = if (isTv) prefs.getTvHomeSectionPrefsUpdatedAt() else prefs.getHomeSectionPrefsUpdatedAt()
         val mergedSections = SyncMergeEngine.mergeHomeSections(
@@ -743,6 +870,43 @@ class LanSyncEngine @Inject constructor(
                         return
                     }
                     _incomingHandoff.tryEmit(req)
+                    writeHttpResponse(sock, 200, """{"ok":true}""")
+                }
+
+                method == "POST" && path == "/sync/push-subtitle" -> {
+                    val payload = runCatching {
+                        json.decodeFromString<SubtitlePushPayload>(String(bodyBytes, StandardCharsets.UTF_8))
+                    }.getOrNull()
+                    if (payload == null) {
+                        writeHttpResponse(sock, 400, """{"error":"bad_subtitle"}""")
+                        return
+                    }
+                    _incomingSubtitlePush.tryEmit(payload)
+                    writeHttpResponse(sock, 200, """{"ok":true}""")
+                }
+
+                method == "POST" && path == "/remote/key" -> {
+                    val cmd = runCatching {
+                        json.decodeFromString<RemoteKeyCommand>(String(bodyBytes, StandardCharsets.UTF_8))
+                    }.getOrNull()
+                    if (cmd == null) {
+                        writeHttpResponse(sock, 400, """{"error":"bad_key"}""")
+                        return
+                    }
+                    _incomingRemoteKey.tryEmit(cmd)
+                    writeHttpResponse(sock, 200, """{"ok":true}""")
+                }
+
+                method == "POST" && path == "/remote/search" -> {
+                    val cmd = runCatching {
+                        json.decodeFromString<RemoteSearchCommand>(String(bodyBytes, StandardCharsets.UTF_8))
+                    }.getOrNull()
+                    if (cmd == null) {
+                        writeHttpResponse(sock, 400, """{"error":"bad_search"}""")
+                        return
+                    }
+                    _pendingRemoteSearch.value = cmd
+                    _incomingRemoteSearch.tryEmit(cmd)
                     writeHttpResponse(sock, 200, """{"ok":true}""")
                 }
 

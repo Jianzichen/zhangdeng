@@ -638,22 +638,7 @@ class HomeAggregator @Inject constructor(
             else -> com.reel.core.model.MediaKind.MOVIE
         }
 
-        fun isHighResPoster(url: String?): Boolean {
-            if (url.isNullOrBlank()) return false
-            val u = url.lowercase()
-            // Reject known small-thumbnail resize variants even on major CDNs
-            if (u.contains("s_ratio_poster") || u.contains("m_ratio_poster") ||
-                u.contains("/subject/s/") || u.contains("/subject/m/") ||
-                u.contains("_180_") || u.contains("_195_") || u.contains("_220_") || u.contains("_260_") ||
-                u.contains("/220") || u.contains("/260") || u.contains("w=180") || u.contains("w=200")
-            ) {
-                return false
-            }
-            return u.contains("image.tmdb.org") ||
-                (u.contains("doubanio.com") && (u.contains("l_ratio_poster") || u.contains("/subject/l/"))) ||
-                u.contains("iqiyipic.com") ||
-                u.contains("gtimg.com") ||
-                u.contains("ykimg.com")
-        }
+        fun isHighResPoster(url: String?): Boolean =
+            com.reel.core.model.PosterUrlUpgrader.isHighRes(url)
     }
 }

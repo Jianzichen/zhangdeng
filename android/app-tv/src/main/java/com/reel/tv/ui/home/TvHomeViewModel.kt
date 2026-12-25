@@ -87,6 +87,27 @@ class TvHomeViewModel @Inject constructor(
 
     init {
         repo.launchHomeRefreshInBackground(BuildConfig.TMDB_API_KEY, forceRestart = false)
+        viewModelScope.launch {
+            repo.repairMissingHistoryPosters()
+        }
+        viewModelScope.launch {
+            repo.observeContinueWatching(3).collect { list ->
+                list.take(3).forEach { repo.prewarmMediaForPlayback(it.mediaId) }
+            }
+        }
+    }
+
+    private val _blindBoxItem = MutableStateFlow<MediaItem?>(null)
+    val blindBoxItem: StateFlow<MediaItem?> = _blindBoxItem
+
+    fun pickBlindBox(mood: String = "随机盲盒") {
+        viewModelScope.launch {
+            _blindBoxItem.value = repo.pickBlindBox(mood)
+        }
+    }
+
+    fun dismissBlindBox() {
+        _blindBoxItem.value = null
     }
 
     fun cacheAndOpen(item: MediaItem) {

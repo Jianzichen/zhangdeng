@@ -36,8 +36,13 @@ import com.reel.core.data.offline.OfflineCacheManager
 import com.reel.core.data.offline.OfflineDownloadItem
 import com.reel.core.designsystem.component.PosterImage
 import com.reel.core.designsystem.theme.ReelColors
+import com.reel.core.model.CustomList
+import com.reel.core.model.DiaryEntry
 import com.reel.core.model.FollowedShow
+import com.reel.core.model.MediaItem
+import com.reel.core.model.MediaKind
 import com.reel.core.model.WatchHistory
+import com.reel.core.model.YearStats
 import com.reel.phone.player.PlayerActivity
 import com.reel.phone.ui.motion.lamplitPressable
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -48,7 +53,10 @@ import javax.inject.Inject
 data class MeUiState(
     val followed: List<FollowedShow> = emptyList(),
     val history: List<WatchHistory> = emptyList(),
-    val downloads: List<OfflineDownloadItem> = emptyList()
+    val downloads: List<OfflineDownloadItem> = emptyList(),
+    val diary: List<DiaryEntry> = emptyList(),
+    val customLists: List<CustomList> = emptyList(),
+    val yearStats: YearStats = YearStats()
 )
 
 @HiltViewModel
@@ -57,19 +65,44 @@ class MeViewModel @Inject constructor(
     private val offlineCacheManager: OfflineCacheManager
 ) : ViewModel() {
     val state: StateFlow<MeUiState> = combine(
-        repository.observeFollowedShows(),
-        repository.observeContinueWatching(),
-        offlineCacheManager.downloads
-    ) { followed, history, downloads ->
+        combine(
+            repository.observeFollowedShows(),
+            repository.observeContinueWatching(limit = 500),
+            offlineCacheManager.downloads
+        ) { f, h, d -> Triple(f, h, d) },
+        combine(
+            repository.observeDiary(),
+            repository.observeCustomLists(),
+            repository.observeYearStats()
+        ) { di, cl, st -> Triple(di, cl, st) }
+    ) { (followed, history, downloads), (diary, customLists, stats) ->
         MeUiState(
             followed = followed,
             history = history,
-            downloads = downloads
+            downloads = downloads,
+            diary = diary,
+            customLists = customLists,
+            yearStats = stats
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), MeUiState())
 
     fun unfollow(mediaId: String) {
         viewModelScope.launch { repository.unfollowShow(mediaId) }
+    }
+
+    fun restoreFollow(show: FollowedShow) {
+        viewModelScope.launch {
+            repository.toggleWatchlist(
+                MediaItem(
+                    id = show.mediaId,
+                    title = show.title,
+                    year = show.year,
+                    kind = runCatching { MediaKind.valueOf(show.kind) }.getOrDefault(MediaKind.SERIES),
+                    posterUrl = show.posterUrl,
+                    remarks = show.latestRemarks
+                )
+            )
+        }
     }
 
     fun clearAllFollowed() {
@@ -80,12 +113,28 @@ class MeViewModel @Inject constructor(
         viewModelScope.launch { repository.removeContinueWatching(mediaId) }
     }
 
+    fun restoreHistory(h: WatchHistory) {
+        viewModelScope.launch { repository.saveWatchProgress(h) }
+    }
+
     fun clearAllHistory() {
         viewModelScope.launch { repository.clearWatchHistory() }
     }
 
     fun deleteDownload(id: String) {
         offlineCacheManager.deleteDownload(id)
+    }
+
+    fun clearAllDownloads() {
+        state.value.downloads.forEach { offlineCacheManager.deleteDownload(it.id) }
+    }
+
+    fun createCustomList(name: String) {
+        viewModelScope.launch { repository.createCustomList(name) }
+    }
+
+    fun deleteCustomList(id: Long) {
+        viewModelScope.launch { repository.deleteCustomList(id) }
     }
 }
 
@@ -99,11 +148,26 @@ fun MeScreen(
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    val uiScope = rememberCoroutineScope()
     val progressByMediaId = remember(state.history) { state.history.associateBy { it.mediaId } }
     val updateCount = remember(state.followed) { state.followed.count { it.hasUpdate } }
     var confirmClearFollowed by remember { mutableStateOf(false) }
     var confirmClearHistory by remember { mutableStateOf(false) }
+    var showCreateListDialog by remember { mutableStateOf(false) }
+    var pendingDeleteList by remember { mutableStateOf<CustomList?>(null) }
+    var newListName by remember { mutableStateOf("") }
 
+    Scaffold(
+        containerColor = ReelColors.Ink,
+        snackbarHost = {
+            // Float Snackbar cleanly ABOVE ReelNavHost's bottom NavigationBar
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.padding(bottom = 86.dp)
+            )
+        }
+    ) { _ ->
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -136,8 +200,64 @@ fun MeScreen(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(top = 8.dp, bottom = 104.dp)
         ) {
-            // Section: 我追的剧
-            item {
+            // Section 1: 观影足迹 (Top Personal Cinema Hero Card)
+            item(key = "me_footprint_hero") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .clickable { onOpenCollection("diary") },
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("观影足迹", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = 19.sp, color = ReelColors.Paper)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("${java.time.LocalDate.now().year} 年度 · 明细", fontSize = 12.sp, color = ReelColors.Lamp)
+                        Icon(Icons.Default.ChevronRight, contentDescription = "查看明细", tint = ReelColors.Lamp, modifier = Modifier.size(15.dp))
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    onClick = { onOpenCollection("diary") },
+                    color = ReelColors.Ink2,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, ReelColors.Line),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)
+                ) {
+                    val diaryIds = state.diary.map { it.mediaId }.toSet()
+                    val footprintCount = (diaryIds + state.history.map { it.mediaId }).size
+                    val historyExtraMinutes = state.history
+                        .filter { it.mediaId !in diaryIds }
+                        .sumOf { (it.positionMs / 60_000L).toInt() }
+                    val totalMinutes = state.yearStats.totalHours * 60 + historyExtraMinutes
+                    val totalHoursText = when {
+                        totalMinutes <= 0 -> "0"
+                        totalMinutes < 600 -> String.format(java.util.Locale.US, "%.1f", totalMinutes / 60.0).removeSuffix(".0")
+                        else -> "${totalMinutes / 60}"
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("$footprintCount", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Black, fontSize = 22.sp, color = ReelColors.Lamp)
+                            Text("看过影片", fontSize = 11.5.sp, color = ReelColors.Dim)
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(totalHoursText, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Black, fontSize = 22.sp, color = ReelColors.Lamp)
+                            Text("累计小时", fontSize = 11.5.sp, color = ReelColors.Dim)
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("${state.followed.size}", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Black, fontSize = 22.sp, color = ReelColors.Lamp)
+                            Text("追剧收藏", fontSize = 11.5.sp, color = ReelColors.Dim)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(26.dp))
+            }
+
+            // Section 2: 我追的剧
+            item(key = "me_followed") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -220,6 +340,16 @@ fun MeScreen(
                                             .clickable {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 viewModel.unfollow(show.mediaId)
+                                                uiScope.launch {
+                                                    val res = snackbarHostState.showSnackbar(
+                                                        message = "已取消追剧「${show.title}」",
+                                                        actionLabel = "撤销",
+                                                        duration = SnackbarDuration.Short
+                                                    )
+                                                    if (res == SnackbarResult.ActionPerformed) {
+                                                        viewModel.restoreFollow(show)
+                                                    }
+                                                }
                                             },
                                         contentAlignment = Alignment.Center
                                     ) {
@@ -249,8 +379,70 @@ fun MeScreen(
                 Spacer(Modifier.height(28.dp))
             }
 
-            // Section: 观看历史
-            item {
+            // Section 3: 私人片单 (N12: Custom Lists — tappable detail + confirm delete)
+            item(key = "me_custom_lists") {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("我的片单", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = 19.sp, color = ReelColors.Paper)
+                    Text(
+                        text = "+ 新建片单",
+                        fontSize = 12.sp,
+                        color = ReelColors.Lamp,
+                        modifier = Modifier
+                            .clickable {
+                                newListName = ""
+                                showCreateListDialog = true
+                            }
+                            .padding(vertical = 2.dp, horizontal = 4.dp)
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                if (state.customLists.isEmpty()) {
+                    Text(
+                        "创建「给爸妈的剧单」「周末影单」，可自动同步至电视端。",
+                        fontSize = 13.sp,
+                        color = ReelColors.Dim,
+                        modifier = Modifier.padding(horizontal = 20.dp)
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        state.customLists.forEach { cl ->
+                            Surface(
+                                onClick = { onOpenCollection("list:${cl.id}") },
+                                color = ReelColors.Ink2,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, ReelColors.Line),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(cl.name, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = ReelColors.Paper)
+                                        Text("${cl.itemCount} 部影片 · 点开查看", fontSize = 11.5.sp, color = ReelColors.Dim)
+                                    }
+                                    Icon(Icons.Default.ChevronRight, contentDescription = null, tint = ReelColors.Dim, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    IconButton(onClick = { pendingDeleteList = cl }, modifier = Modifier.size(32.dp)) {
+                                        Icon(Icons.Default.Close, contentDescription = "删除片单", tint = ReelColors.Faint, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(28.dp))
+            }
+
+            // Section 4: 观看历史
+            item(key = "me_history") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -329,6 +521,16 @@ fun MeScreen(
                                             .clickable {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 viewModel.removeHistory(h.mediaId)
+                                                uiScope.launch {
+                                                    val res = snackbarHostState.showSnackbar(
+                                                        message = "已移出「${h.title}」",
+                                                        actionLabel = "撤销",
+                                                        duration = SnackbarDuration.Short
+                                                    )
+                                                    if (res == SnackbarResult.ActionPerformed) {
+                                                        viewModel.restoreHistory(h)
+                                                    }
+                                                }
                                             },
                                         contentAlignment = Alignment.Center
                                     ) {
@@ -353,6 +555,12 @@ fun MeScreen(
             // Section: 离线缓存 (shown only when user has cached episodes)
             if (state.downloads.isNotEmpty()) {
                 item {
+                    val totalBytes = state.downloads.sumOf { it.sizeBytes }
+                    val totalLabel = if (totalBytes >= 1024L * 1024L * 1024L) {
+                        String.format("%.2f GB", totalBytes / (1024.0 * 1024.0 * 1024.0))
+                    } else {
+                        String.format("%.1f MB", totalBytes / (1024.0 * 1024.0))
+                    }
                     Spacer(Modifier.height(28.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
@@ -361,7 +569,13 @@ fun MeScreen(
                     ) {
                         Icon(Icons.Default.DownloadDone, contentDescription = null, tint = ReelColors.Lamp, modifier = Modifier.size(18.dp))
                         Text("离线缓存", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = 19.sp, color = ReelColors.Paper)
-                        Text("${state.downloads.size} 集", fontSize = 12.sp, color = ReelColors.Dim)
+                        Text("${state.downloads.size} 集 · $totalLabel", fontSize = 12.sp, color = ReelColors.Dim, modifier = Modifier.weight(1f))
+                        Text(
+                            text = "清空",
+                            fontSize = 12.sp,
+                            color = ReelColors.Dim,
+                            modifier = Modifier.clickable { viewModel.clearAllDownloads() }.padding(horizontal = 4.dp)
+                        )
                     }
                     Spacer(Modifier.height(12.dp))
                     Column(
@@ -410,6 +624,57 @@ fun MeScreen(
                 }
             }
         }
+    }
+    }
+
+    pendingDeleteList?.let { cl ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteList = null },
+            containerColor = ReelColors.Ink2,
+            title = { Text("删除片单「${cl.name}」？", fontFamily = FontFamily.Serif, color = ReelColors.Paper) },
+            text = { Text("将同时删除片单内的 ${cl.itemCount} 条收录记录，不会影响原影片与追剧收藏。", color = ReelColors.BodyText, fontSize = 14.sp) },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.deleteCustomList(cl.id)
+                    pendingDeleteList = null
+                }) { Text("确认删除", color = ReelColors.Lamp, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteList = null }) { Text("取消", color = ReelColors.Dim) }
+            }
+        )
+    }
+
+    if (showCreateListDialog) {
+        AlertDialog(
+            onDismissRequest = { showCreateListDialog = false },
+            containerColor = ReelColors.Ink2,
+            title = { Text("新建私人片单", fontFamily = FontFamily.Serif, color = ReelColors.Paper) },
+            text = {
+                OutlinedTextField(
+                    value = newListName,
+                    onValueChange = { newListName = it },
+                    placeholder = { Text("例如：周末影单 / 给爸妈的剧单", color = ReelColors.Faint) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = ReelColors.Paper,
+                        unfocusedTextColor = ReelColors.Paper,
+                        focusedBorderColor = ReelColors.Lamp,
+                        unfocusedBorderColor = ReelColors.Line
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (newListName.isNotBlank()) viewModel.createCustomList(newListName)
+                    showCreateListDialog = false
+                }) { Text("创建", color = ReelColors.Lamp, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateListDialog = false }) { Text("取消", color = ReelColors.Dim) }
+            }
+        )
     }
 
     if (confirmClearFollowed) {

@@ -1,5 +1,7 @@
 package com.reel.tv.ui.detail
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -35,6 +37,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import com.reel.core.player.TvDeviceTier
+import com.reel.core.player.TvHardwareProfile
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -42,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.hilt.navigation.compose.hiltViewModel
 import coil3.compose.AsyncImage
+import com.reel.core.designsystem.theme.CinemaMoodPalette
 import com.reel.core.designsystem.theme.ReelColors
 import com.reel.tv.ui.components.TvActionButton
 import com.reel.tv.ui.components.TvFilmPosterImage
@@ -76,9 +82,12 @@ fun TvDetailScreen(
     val scope = rememberCoroutineScope()
     val playButtonFocusRequester = remember { FocusRequester() }
     var showRoutePicker by remember { mutableStateOf(false) }
+    var reverseEpisodes by remember { mutableStateOf(false) }
 
+    // Item 8.4: Scroll to top & re-focus Play whenever opening another film via "相似可播推荐"
     LaunchedEffect(media?.id) {
         if (media != null) {
+            listState.scrollToItem(0)
             delay(80L)
             runCatching { playButtonFocusRequester.requestFocus() }
         }
@@ -93,8 +102,17 @@ fun TvDetailScreen(
             .fillMaxSize()
             .background(ReelColors.Ink)
     ) {
-        val hdBackdropReq = rememberTvImageRequest(media?.backdropUrl, media?.posterReferer, 1280, 720, upgradeToHd = true)
-        val fallbackPosterBgReq = rememberTvImageRequest(media?.posterUrl, media?.posterReferer, 720, 1080, upgradeToHd = true)
+        val detailContext = LocalContext.current
+        val useLiteTvAnim = remember(detailContext) {
+            android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O ||
+                TvHardwareProfile.detect(detailContext).tier == TvDeviceTier.LOW_RAM_STB
+        }
+        Crossfade(
+            targetState = Triple(media?.backdropUrl, media?.posterReferer, media?.id),
+            animationSpec = tween(durationMillis = if (useLiteTvAnim) 0 else 220),
+            label = "tv_detail_backdrop"
+        ) { (bgUrl, bgRef, _) ->
+        val hdBackdropReq = rememberTvImageRequest(bgUrl, bgRef, 1280, 720, upgradeToHd = true)
 
         if (hdBackdropReq != null) {
             AsyncImage(
@@ -126,37 +144,33 @@ fun TvDetailScreen(
                         )
                     )
             )
-        } else if (fallbackPosterBgReq != null) {
-            AsyncImage(
-                model = fallbackPosterBgReq,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                alpha = 0.56f,
-                modifier = Modifier.fillMaxSize()
-            )
+        } else {
+            // Never stretch vertical poster across a 4K TV screen: genre-matched cinema ambient glow instead
+            val mood = remember(media?.title, media?.rawCategory, media?.genres, media?.kind) {
+                CinemaMoodPalette.resolve(
+                    title = media?.title.orEmpty(),
+                    rawCategory = media?.rawCategory.orEmpty(),
+                    genres = media?.genres.orEmpty(),
+                    kind = media?.kind ?: com.reel.core.model.MediaKind.MOVIE
+                )
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.horizontalGradient(
-                            0.0f to Color(0xAA16130F),
-                            0.42f to Color(0x6616130F),
-                            0.78f to Color(0x2216130F),
-                            1.0f to Color(0x1816130F)
-                        )
-                    )
+                    .background(mood.radialBackdropBrush())
             )
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            0.0f to Color(0x3316130F),
-                            0.60f to Color(0xBB16130F),
+                            0.0f to Color(0x2816130F),
+                            0.65f to Color(0xBB16130F),
                             1.0f to ReelColors.Ink
                         )
                     )
             )
+        }
         }
 
         if (media == null) {
@@ -175,7 +189,10 @@ fun TvDetailScreen(
         val episodes = currentRoute?.episodes.orEmpty()
         val chunks = EpisodeRangeChunker.chunk(episodes.size, pageSize = 20)
         val activeChunk = chunks.getOrNull(state.selectedChunkIndex) ?: (0 until episodes.size)
-        val resumeIdx = state.watchHistory?.episodeIndex?.coerceIn(0, (episodes.size - 1).coerceAtLeast(0)) ?: 0
+        val matchedResumeIdx = state.watchHistory?.let { h ->
+            com.reel.core.model.EpisodeMatcher.resolveResumeIndex(episodes, h.episodeName, h.episodeIndex)
+        } ?: -1
+        val resumeIdx = matchedResumeIdx.coerceAtLeast(0).coerceIn(0, (episodes.size - 1).coerceAtLeast(0))
 
         LazyColumn(
             state = listState,
@@ -333,13 +350,20 @@ fun TvDetailScreen(
                         }
 
                         val slice = episodes.slice(activeChunk)
+                        val displaySlice = if (reverseEpisodes) slice.mapIndexed { o, e -> o to e }.reversed() else slice.mapIndexed { o, e -> o to e }
                         LazyRow(
                             contentPadding = PaddingValues(vertical = 12.dp, horizontal = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
-                            itemsIndexed(slice) { offset, ep ->
+                            item(key = "detail_ep_order") {
+                                TvActionButton(
+                                    text = if (reverseEpisodes) "⇅ 倒序" else "⇅ 正序",
+                                    onClick = { reverseEpisodes = !reverseEpisodes }
+                                )
+                            }
+                            itemsIndexed(displaySlice) { _, (offset, ep) ->
                                 val globalIdx = activeChunk.first + offset
-                                val isResumeEp = state.watchHistory?.episodeIndex == globalIdx
+                                val isResumeEp = matchedResumeIdx >= 0 && globalIdx == matchedResumeIdx
                                 TvFocusCard(
                                     onClick = { onPlayEpisode(media.id, state.selectedRouteIndex, globalIdx) },
                                     containerColor = if (isResumeEp) Color(0xFF2E2417) else ReelColors.Ink2,
@@ -371,6 +395,51 @@ fun TvDetailScreen(
                     }
                 }
             }
+
+            // N7: Similar / same-director playable recommendations on TV
+            if (state.similarItems.isNotEmpty()) {
+                item(key = "similar") {
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        TvSectionTitle(title = "相似可播推荐", subtitle = "${state.similarItems.size} 部")
+                        LazyRow(
+                            contentPadding = PaddingValues(vertical = 10.dp, horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(18.dp)
+                        ) {
+                            itemsIndexed(state.similarItems) { _, rec ->
+                                val sim = rec.media
+                                TvFocusCard(
+                                    onClick = { viewModel.load(sim.id) },
+                                    modifier = Modifier.width(156.dp).height(234.dp)
+                                ) { _ ->
+                                    Box(Modifier.fillMaxSize()) {
+                                        TvFilmPosterImage(
+                                            url = sim.posterUrl,
+                                            title = sim.title,
+                                            referer = sim.posterReferer,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                        Text(
+                                            text = rec.reason,
+                                            color = ReelColors.Lamp,
+                                            fontFamily = TvFontFamily,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier
+                                                .align(Alignment.BottomStart)
+                                                .padding(8.dp)
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(Color(0xD916130F))
+                                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -387,6 +456,12 @@ fun TvDetailScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 TvSectionTitle(title = "选择播放线路", subtitle = "${state.routes.size} 条可用")
+                TvActionButton(
+                    text = if (state.isSearchingMore) "正在全站搜源..." else "＋ 搜索更多可用线路",
+                    primary = false,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { viewModel.searchMoreRoutes() }
+                )
                 LazyColumn(
                     modifier = Modifier.height(360.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),

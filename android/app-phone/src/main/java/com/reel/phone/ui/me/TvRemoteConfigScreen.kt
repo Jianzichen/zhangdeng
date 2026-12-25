@@ -55,8 +55,41 @@ import javax.inject.Inject
 @HiltViewModel
 class TvRemoteConfigViewModel @Inject constructor(
     private val repository: MediaRepository,
-    private val okHttpClient: OkHttpClient
+    private val okHttpClient: OkHttpClient,
+    private val lanSyncEngine: com.reel.core.data.sync.LanSyncEngine
 ) : ViewModel() {
+
+    val syncState = lanSyncEngine.uiState
+
+    fun sendRemoteKey(key: String) {
+        val tv = lanSyncEngine.uiState.value.trustedPeers.firstOrNull {
+            it.deviceType == com.reel.core.data.sync.SyncDeviceType.TV
+        } ?: run {
+            _message.value = "请先在「家庭设备同步」连接同一 Wi-Fi 的电视"
+            return
+        }
+        viewModelScope.launch {
+            lanSyncEngine.sendRemoteKey(tv, key).onFailure {
+                _message.value = "遥控指令发送失败：${it.message}"
+            }
+        }
+    }
+
+    fun sendRemoteSearch(query: String) {
+        val clean = query.trim()
+        if (clean.isBlank()) return
+        val tv = lanSyncEngine.uiState.value.trustedPeers.firstOrNull {
+            it.deviceType == com.reel.core.data.sync.SyncDeviceType.TV
+        } ?: run {
+            _message.value = "请先在「家庭设备同步」连接同一 Wi-Fi 的电视"
+            return
+        }
+        viewModelScope.launch {
+            lanSyncEngine.sendRemoteSearch(tv, clean)
+                .onSuccess { _message.value = "已推送搜索词「$clean」到 ${tv.deviceName}" }
+                .onFailure { _message.value = "推送失败：${it.message}" }
+        }
+    }
 
     val phoneConfigs: StateFlow<List<SourceConfig>> = repository.observeSourceConfigs()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -118,6 +151,8 @@ fun TvRemoteConfigScreen(
 ) {
     val phoneConfigs by viewModel.phoneConfigs.collectAsState()
     val message by viewModel.message.collectAsState()
+    val syncState by viewModel.syncState.collectAsState()
+    var remoteSearchInput by remember { mutableStateOf("") }
     val busy by viewModel.busy.collectAsState()
     val snackbar = remember { SnackbarHostState() }
 
@@ -191,6 +226,53 @@ fun TvRemoteConfigScreen(
                     }
                     IconButton(onClick = ::launchScanner) {
                         Icon(Icons.Default.QrCodeScanner, contentDescription = "重新扫码", tint = ReelColors.Paper)
+                    }
+                }
+            }
+
+            // N10: Wireless D-Pad Remote & Keyboard Search Push to paired TV
+            val pairedTv = syncState.trustedPeers.firstOrNull {
+                it.deviceType == com.reel.core.data.sync.SyncDeviceType.TV
+            }
+            if (pairedTv != null) {
+                Surface(
+                    color = ReelColors.Ink2,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, ReelColors.Line),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "无线遥控与键盘 · ${pairedTv.deviceName}",
+                            color = ReelColors.Lamp,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                            listOf("LEFT" to "◀", "UP" to "▲", "OK" to "确认", "DOWN" to "▼", "RIGHT" to "▶").forEach { (k, lbl) ->
+                                OutlinedButton(
+                                    onClick = { viewModel.sendRemoteKey(k) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) { Text(lbl, color = if (k == "OK") ReelColors.Lamp else ReelColors.Paper, fontSize = 13.sp) }
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = remoteSearchInput,
+                                onValueChange = { remoteSearchInput = it },
+                                placeholder = { Text("输入片名推送到电视搜索", color = ReelColors.Faint, fontSize = 12.sp) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = {
+                                    viewModel.sendRemoteSearch(remoteSearchInput)
+                                    remoteSearchInput = ""
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = ReelColors.Lamp, contentColor = ReelColors.LampInk),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                            ) { Text("推送", fontSize = 12.5.sp, fontWeight = FontWeight.Bold) }
+                        }
                     }
                 }
             }

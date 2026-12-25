@@ -1,6 +1,7 @@
 package com.reel.tv.ui.home
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -48,6 +49,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import com.reel.core.player.TvDeviceTier
+import com.reel.core.player.TvHardwareProfile
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -55,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.hilt.navigation.compose.hiltViewModel
 import coil3.compose.AsyncImage
+import com.reel.core.designsystem.theme.CinemaMoodPalette
 import com.reel.core.designsystem.theme.ReelColors
 import com.reel.core.model.MediaItem
 import com.reel.core.model.WatchHistory
@@ -102,16 +107,21 @@ fun TvHomeScreen(
     val state by viewModel.uiState.collectAsState()
     val importTick by viewModel.importCompletedTick.collectAsState()
     val isRefreshing by viewModel.isRefreshing.collectAsState()
+    val blindBoxItem by viewModel.blindBoxItem.collectAsState()
     var showLanDialog by remember { mutableStateOf(false) }
     var longPressedHistory by remember { mutableStateOf<WatchHistory?>(null) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val firstItemFocusRequester = remember { FocusRequester() }
     val restoreItemFocusRequester = remember { FocusRequester() }
+    var isContinueWatchingFocused by remember { mutableStateOf(true) }
 
     // Reliable multi-frame retry so pressing OK in left rail ALWAYS collapses rail & focuses first home item
-    LaunchedEffect(enterContentTick, state.continueWatching.isNotEmpty(), state.rows.isNotEmpty()) {
+    // Also resets scroll & hero stage when returning from other menu tabs (fixes Item 1 layout jump!)
+    LaunchedEffect(enterContentTick) {
         if (enterContentTick > 0) {
+            isContinueWatchingFocused = state.continueWatching.isNotEmpty()
+            listState.scrollToItem(0, 0)
             repeat(5) {
                 delay(45L)
                 if (runCatching { firstItemFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
@@ -128,15 +138,6 @@ fun TvHomeScreen(
         }
     }
 
-    // Live living-room clock updated every 30s
-    var clockText by remember { mutableStateOf(formatCurrentTime()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            clockText = formatCurrentTime()
-            delay(30_000L)
-        }
-    }
-
     // Hero preview stage ONLY displays when focusing Continue Watching items.
     // Moving focus down to other poster shelves collapses the top stage so more poster rows are visible.
     val defaultContinuePreview = remember(state.continueWatching) {
@@ -144,7 +145,38 @@ fun TvHomeScreen(
     }
     var pendingContinuePreview by remember { mutableStateOf<StagePreview?>(null) }
     var activeContinuePreview by remember { mutableStateOf<StagePreview?>(null) }
-    var isContinueWatchingFocused by remember { mutableStateOf(true) }
+    var activeContinueMediaId by remember { mutableStateOf<String?>(null) }
+    var pendingFocusAfterRemoveIdx by remember { mutableStateOf(-1) }
+    val removeNextFocusRequester = remember { FocusRequester() }
+    val firstHotRowFocusRequester = remember { FocusRequester() }
+
+    // Item 7: When a Continue Watching item is removed, immediately update hero stage & shift focus to next item
+    LaunchedEffect(state.continueWatching) {
+        val cw = state.continueWatching
+        if (activeContinueMediaId != null && cw.none { it.mediaId == activeContinueMediaId }) {
+            pendingContinuePreview = null
+            if (cw.isNotEmpty()) {
+                val targetIdx = pendingFocusAfterRemoveIdx.coerceIn(0, cw.lastIndex)
+                val nextItem = cw[targetIdx]
+                activeContinueMediaId = nextItem.mediaId
+                activeContinuePreview = nextItem.toStagePreview()
+            } else {
+                activeContinueMediaId = null
+                activeContinuePreview = null
+                isContinueWatchingFocused = false
+            }
+        }
+        if (pendingFocusAfterRemoveIdx >= 0) {
+            delay(70L)
+            if (cw.isNotEmpty()) {
+                runCatching { removeNextFocusRequester.requestFocus() }
+                    .onFailure { runCatching { firstItemFocusRequester.requestFocus() } }
+            } else {
+                runCatching { firstHotRowFocusRequester.requestFocus() }
+            }
+            pendingFocusAfterRemoveIdx = -1
+        }
+    }
 
     // 200ms focus debounce for Continue Watching stage
     LaunchedEffect(pendingContinuePreview) {
@@ -168,16 +200,26 @@ fun TvHomeScreen(
     val showEmptyWelcome = !state.hasSource && state.continueWatching.isEmpty() && state.rows.isEmpty()
     val showHeroStage = state.continueWatching.isNotEmpty() && isContinueWatchingFocused && stage != null
     val showTopHeader = showEmptyWelcome || showHeroStage
+    val homeContext = LocalContext.current
+    val useLiteTvAnim = remember(homeContext) {
+        android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O ||
+            TvHardwareProfile.detect(homeContext).tier == TvDeviceTier.LOW_RAM_STB
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(ReelColors.Ink)
     ) {
-        // Cinema stage backdrop ONLY when focusing a Continue Watching item (zero blur, zero stretched vertical posters)
+        // Cinema stage backdrop ONLY when focusing a Continue Watching item (hardware-adaptive crossfade)
         if (showHeroStage && stage != null) {
-            val hdBackdrop = rememberTvImageRequest(stage.backdropUrl, stage.referer, 1280, 720, upgradeToHd = true)
-            val hdPoster = rememberTvImageRequest(stage.posterUrl, stage.referer, 480, 720, upgradeToHd = true)
+            Crossfade(
+                targetState = stage,
+                animationSpec = tween(durationMillis = if (useLiteTvAnim) 0 else 240),
+                label = "tv_home_hero_backdrop"
+            ) { activeStage ->
+            val hdBackdrop = rememberTvImageRequest(activeStage.backdropUrl, activeStage.referer, 1280, 720, upgradeToHd = true)
+            val hdPoster = rememberTvImageRequest(activeStage.posterUrl, activeStage.referer, 480, 720, upgradeToHd = true)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -217,22 +259,19 @@ fun TvHomeScreen(
                             )
                     )
                 } else if (hdPoster != null) {
-                    // Warm radial amber projection glow + razor-sharp un-cropped 2:3 framed showcase on the right
+                    // Genre-matched cinema ambient glow + razor-sharp un-cropped 2:3 framed showcase on the right
+                    val mood = remember(activeStage.title) {
+                        CinemaMoodPalette.resolve(title = activeStage.title)
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(
-                                Brush.radialGradient(
-                                    0.0f to Color(0x33E9B872),
-                                    0.55f to Color(0xFF231C14),
-                                    1.0f to ReelColors.Ink
-                                )
-                            )
+                            .background(mood.radialBackdropBrush())
                     )
                     TvFilmPosterImage(
-                        url = stage.posterUrl,
-                        title = stage.title,
-                        referer = stage.referer,
+                        url = activeStage.posterUrl,
+                        title = activeStage.title,
+                        referer = activeStage.referer,
                         targetWidth = 480,
                         targetHeight = 720,
                         upgradeToHd = true,
@@ -255,6 +294,7 @@ fun TvHomeScreen(
                             )
                     )
                 }
+            }
             }
         }
 
@@ -286,6 +326,10 @@ fun TvHomeScreen(
                                 fontSize = 18.sp
                             )
                         }
+                        TvActionButton(
+                            text = "抽片",
+                            onClick = { viewModel.pickBlindBox() }
+                        )
                         TvIconActionButton(
                             icon = Icons.Outlined.Refresh,
                             contentDescription = "刷新首页",
@@ -296,14 +340,7 @@ fun TvHomeScreen(
                             contentDescription = "扫码导源",
                             onClick = { showLanDialog = true }
                         )
-                        Text(
-                            text = clockText,
-                            color = ReelColors.Dim,
-                            fontFamily = TvFontFamily,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 22.sp,
-                            modifier = Modifier.padding(start = 6.dp)
-                        )
+                        TvClockText()
                     }
 
                     // Bottom-left dynamic preview details (only for empty state or Continue Watching focus)
@@ -401,23 +438,24 @@ fun TvHomeScreen(
                                 contentPadding = PaddingValues(start = 18.dp, end = 28.dp, top = 4.dp, bottom = 4.dp),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                items(state.continueWatching, key = { it.mediaId }) { history ->
-                                    val isFirstHomeItem = history.mediaId == state.continueWatching.firstOrNull()?.mediaId
+                                itemsIndexed(state.continueWatching, key = { _, h -> h.mediaId }) { idx, history ->
+                                    val isFirstHomeItem = idx == 0
                                     val isRestoreTarget = restoreMediaId != null && history.mediaId == restoreMediaId
+                                    val isRemoveNextTarget = pendingFocusAfterRemoveIdx >= 0 &&
+                                        idx == pendingFocusAfterRemoveIdx.coerceIn(0, state.continueWatching.lastIndex)
                                     var mod: Modifier = Modifier
                                     if (isFirstHomeItem) mod = mod.focusRequester(firstItemFocusRequester)
                                     if (isRestoreTarget) mod = mod.focusRequester(restoreItemFocusRequester)
-                                    // Safe padding inside each item guarantees 1.05x scaled focus border is NEVER clipped on return
+                                    if (isRemoveNextTarget) mod = mod.focusRequester(removeNextFocusRequester)
+                                    // Safe padding inside each item guarantees scaled focus border is NEVER clipped on return
                                     Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)) {
                                         TvContinueWatchingCard(
                                             history = history,
                                             modifier = mod,
                                             onFocused = {
                                                 isContinueWatchingFocused = true
+                                                activeContinueMediaId = history.mediaId
                                                 pendingContinuePreview = history.toStagePreview()
-                                                if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
-                                                    scope.launch { listState.animateScrollToItem(0, 0) }
-                                                }
                                             },
                                             onClick = { onResumePlay(history) },
                                             onMenuClick = { longPressedHistory = history }
@@ -430,61 +468,22 @@ fun TvHomeScreen(
                 }
 
                 itemsIndexed(state.rows, key = { _, row -> row.id }) { rowIndex, row ->
-                    val lazyItemIndex = (if (state.continueWatching.isNotEmpty()) 1 else 0) + rowIndex
-                    val showInlineToolbar = !showTopHeader && rowIndex == 0
+                    // Item 1: NEVER inject an inline toolbar inside "热播剧集" row — keep header fixed & clean!
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 28.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            TvSectionTitle(title = row.title)
-                            if (showInlineToolbar) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    if (isRefreshing || state.lanStatusMessage.isNotBlank()) {
-                                        Text(
-                                            text = state.lanStatusMessage.ifBlank { "正在刷新..." },
-                                            color = ReelColors.Lamp,
-                                            fontFamily = TvFontFamily,
-                                            fontSize = 18.sp
-                                        )
-                                    }
-                                    TvIconActionButton(
-                                        icon = Icons.Outlined.Refresh,
-                                        contentDescription = "刷新首页",
-                                        onClick = viewModel::manualRefresh
-                                    )
-                                    TvIconActionButton(
-                                        icon = Icons.Outlined.QrCode2,
-                                        contentDescription = "扫码导源",
-                                        onClick = { showLanDialog = true }
-                                    )
-                                    Text(
-                                        text = clockText,
-                                        color = ReelColors.Dim,
-                                        fontFamily = TvFontFamily,
-                                        fontWeight = FontWeight.Medium,
-                                        fontSize = 22.sp,
-                                        modifier = Modifier.padding(start = 6.dp)
-                                    )
-                                }
-                            }
-                        }
+                        TvSectionTitle(
+                            title = row.title,
+                            modifier = Modifier.padding(start = 28.dp)
+                        )
                         LazyRow(
                             contentPadding = PaddingValues(start = 18.dp, end = 28.dp, top = 4.dp, bottom = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             items(row.items, key = { "${row.id}_${it.id}" }) { media ->
-                                val isFirstHomeItem = state.continueWatching.isEmpty() &&
-                                    rowIndex == 0 &&
-                                    media.id == row.items.firstOrNull()?.id
+                                val isFirstHotCard = rowIndex == 0 && media.id == row.items.firstOrNull()?.id
+                                val isFirstHomeItem = state.continueWatching.isEmpty() && isFirstHotCard
                                 val isRestoreTarget = restoreMediaId != null && media.id == restoreMediaId
                                 var mod: Modifier = Modifier
+                                if (isFirstHotCard) mod = mod.focusRequester(firstHotRowFocusRequester)
                                 if (isFirstHomeItem) mod = mod.focusRequester(firstItemFocusRequester)
                                 if (isRestoreTarget) mod = mod.focusRequester(restoreItemFocusRequester)
                                 Box(modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp)) {
@@ -493,14 +492,6 @@ fun TvHomeScreen(
                                         cardModifier = mod,
                                         onFocused = {
                                             isContinueWatchingFocused = false
-                                            // Ensure the row's non-focusable section title ("热播剧集" etc.) always scrolls fully into view when pressing Up
-                                            if (rowIndex == 0 && state.continueWatching.isEmpty()) {
-                                                if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
-                                                    scope.launch { listState.animateScrollToItem(0, 0) }
-                                                }
-                                            } else if (listState.firstVisibleItemIndex >= lazyItemIndex && listState.firstVisibleItemScrollOffset > 0) {
-                                                scope.launch { listState.animateScrollToItem(lazyItemIndex, 0) }
-                                            }
                                         },
                                         onClick = {
                                             viewModel.cacheAndOpen(media)
@@ -512,6 +503,23 @@ fun TvHomeScreen(
                         }
                     }
                 }
+            }
+        }
+        if (!showTopHeader) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(
+                        end = TvOverscanPadding.Horizontal,
+                        top = if (isCompactTv) 18.dp else TvOverscanPadding.Vertical
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                TvActionButton(text = "抽片", onClick = { viewModel.pickBlindBox() })
+                TvIconActionButton(icon = Icons.Outlined.Refresh, contentDescription = "刷新首页", onClick = viewModel::manualRefresh)
+                TvIconActionButton(icon = Icons.Outlined.QrCode2, contentDescription = "扫码导源", onClick = { showLanDialog = true })
+                TvClockText()
             }
         }
     }
@@ -558,11 +566,58 @@ fun TvHomeScreen(
                     text = "移出继续观看",
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {
-                        viewModel.removeContinueWatching(hist.mediaId)
+                        pendingFocusAfterRemoveIdx = state.continueWatching.indexOfFirst { it.mediaId == hist.mediaId }
                         longPressedHistory = null
-                        runCatching { firstItemFocusRequester.requestFocus() }
+                        viewModel.removeContinueWatching(hist.mediaId)
                     }
                 )
+            }
+        }
+    }
+
+    blindBoxItem?.let { picked ->
+        val watchNowFocus = remember { FocusRequester() }
+        LaunchedEffect(picked.id) {
+            delay(80L)
+            runCatching { watchNowFocus.requestFocus() }
+        }
+        Dialog(onDismissRequest = viewModel::dismissBlindBox) {
+            Row(
+                modifier = Modifier
+                    .width(740.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(ReelColors.Ink2)
+                    .border(1.5.dp, ReelColors.Lamp.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
+                    .padding(26.dp),
+                horizontalArrangement = Arrangement.spacedBy(22.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TvFilmPosterImage(
+                    url = picked.posterUrl,
+                    title = picked.title,
+                    referer = picked.posterReferer,
+                    modifier = Modifier.width(146.dp).height(219.dp).clip(RoundedCornerShape(10.dp))
+                )
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("掌灯抽片 · 盲盒推荐", color = ReelColors.Lamp, fontFamily = TvFontFamily, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text(picked.title, color = ReelColors.Paper, fontFamily = TvSerifFontFamily, fontSize = 28.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+                    val meta = listOfNotNull(picked.year?.toString(), picked.rawCategory.takeIf(String::isNotBlank), picked.remarks.takeIf(String::isNotBlank)).joinToString(" · ")
+                    if (meta.isNotBlank()) Text(meta, color = ReelColors.Dim, fontFamily = TvFontFamily, fontSize = 18.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        TvActionButton(
+                            text = "立即观看",
+                            primary = true,
+                            modifier = Modifier.focusRequester(watchNowFocus),
+                            onClick = {
+                                viewModel.dismissBlindBox()
+                                viewModel.cacheAndOpen(picked)
+                                onOpenDetail(picked.id)
+                            }
+                        )
+                        TvActionButton(text = "换一部", onClick = { viewModel.pickBlindBox() })
+                        TvActionButton(text = "关闭", onClick = viewModel::dismissBlindBox)
+                    }
+                }
             }
         }
     }
@@ -644,6 +699,7 @@ private fun TvContinueWatchingCard(
             TvFilmPosterImage(
                 url = if (hasWideBackdrop) history.backdropUrl else history.posterUrl,
                 title = history.title,
+                fallbackUrl = if (hasWideBackdrop) history.posterUrl else null,
                 targetWidth = if (hasWideBackdrop) 960 else 540,
                 targetHeight = if (hasWideBackdrop) 540 else 810,
                 upgradeToHd = true,
@@ -838,4 +894,24 @@ fun TvPosterCard(
             }
         }
     }
+}
+
+/** Isolated 30s clock composable so timer ticks never recompose the entire TV Home LazyColumn */
+@Composable
+private fun TvClockText() {
+    var clockText by remember { mutableStateOf(formatCurrentTime()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            clockText = formatCurrentTime()
+            delay(30_000L)
+        }
+    }
+    Text(
+        text = clockText,
+        color = ReelColors.Dim,
+        fontFamily = TvFontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 22.sp,
+        modifier = Modifier.padding(start = 6.dp)
+    )
 }

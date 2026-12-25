@@ -247,6 +247,19 @@ class HlsSegmentPrefetcher(
         }
     }
 
+    /**
+     * Cancels all in-flight prefetch HTTP calls when the user seeks, freeing connection pool bandwidth
+     * immediately for the new target segment.
+     */
+    fun cancelInFlightOnSeek() {
+        val entries = inFlight.entries.toList()
+        for ((k, slot) in entries) {
+            runCatching { slot.call?.cancel() }
+            slot.latch.countDown()
+            inFlight.remove(k, slot)
+        }
+    }
+
     fun close() {
         if (!closed.compareAndSet(false, true)) return
         inFlight.values.forEach { slot ->

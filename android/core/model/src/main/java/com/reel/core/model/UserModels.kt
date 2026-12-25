@@ -15,7 +15,9 @@ data class WatchHistory(
     val episodeName: String = "",
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
-    val updatedAt: Long = 0L
+    val updatedAt: Long = 0L,
+    val routeFlag: String = "",
+    val rawPlayUrl: String = ""
 ) {
     fun progressFraction(): Float =
         if (durationMs <= 0L) 0f else (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)

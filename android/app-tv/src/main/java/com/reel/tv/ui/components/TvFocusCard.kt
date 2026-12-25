@@ -1,5 +1,6 @@
 package com.reel.tv.ui.components
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -62,6 +63,9 @@ import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.reel.core.designsystem.theme.ReelColors
+import com.reel.core.model.PosterUrlUpgrader
+import com.reel.core.player.TvDeviceTier
+import com.reel.core.player.TvHardwareProfile
 import com.reel.tv.R
 
 val TvSerifFontFamily: FontFamily = FontFamily(
@@ -81,65 +85,42 @@ object TvOverscanPadding {
 
 fun upgradeTvBackdropUrl(url: String?): String? {
     if (url.isNullOrBlank()) return null
-    val lower = url.lowercase()
-    return when {
-        lower.contains("image.tmdb.org") -> url
-            .replace("/t/p/w185/", "/t/p/w1280/")
-            .replace("/t/p/w300/", "/t/p/w1280/")
-            .replace("/t/p/w342/", "/t/p/w1280/")
-            .replace("/t/p/w500/", "/t/p/w1280/")
-            .replace("/t/p/w780/", "/t/p/w1280/")
-        lower.contains("doubanio.com") -> url
-            .replace("/view/photo/s_ratio_poster/", "/view/photo/l_ratio_poster/")
-            .replace("/view/photo/m_ratio_poster/", "/view/photo/l_ratio_poster/")
-            .replace("/view/photo/sqxs/", "/view/photo/l_ratio_poster/")
-        lower.contains("iqiyipic.com") || lower.contains("qiyipic.com") -> url
-            .replace("_195_260.", "_480_640.")
-            .replace("_220_308.", "_480_640.")
-            .replace("_260_360.", "_480_640.")
-            .replace("_284_160.", "_720_405.")
-            .replace("_320_180.", "_720_405.")
-        else -> url
-    }
+    val upgraded = PosterUrlUpgrader.upgrade(url, isBackdrop = true)
+    return upgraded.ifBlank { url }
 }
 
 @Composable
 fun rememberTvImageRequest(
     url: String?,
     referer: String? = null,
-    targetWidth: Int = 360,
-    targetHeight: Int = 540,
-    upgradeToHd: Boolean = false
+    targetWidth: Int = 540,
+    targetHeight: Int = 810,
+    upgradeToHd: Boolean = true
 ): ImageRequest? {
     if (url.isNullOrBlank()) return null
     val context = LocalContext.current
-    val resolvedUrl = remember(url, upgradeToHd) {
-        if (upgradeToHd) upgradeTvBackdropUrl(url) ?: url else {
-            val lower = url.lowercase()
-            when {
-                lower.contains("doubanio.com") -> url
-                    .replace("/view/photo/s_ratio_poster/", "/view/photo/m_ratio_poster/")
-                lower.contains("image.tmdb.org") -> url
-                    .replace("/w185/", "/w342/")
-                else -> url
-            }
+    val isLowRam = remember(context) { TvHardwareProfile.detect(context).tier == TvDeviceTier.LOW_RAM_STB }
+    val effWidth = if (isLowRam) minOf(targetWidth, 320) else targetWidth
+    val effHeight = if (isLowRam) minOf(targetHeight, 480) else targetHeight
+    val isBackdrop = effWidth > effHeight
+    val resolvedUrl = remember(url, upgradeToHd, isBackdrop, isLowRam) {
+        if (upgradeToHd && !isLowRam) {
+            PosterUrlUpgrader.upgrade(url, isBackdrop = isBackdrop).ifBlank { url }
+        } else {
+            PosterUrlUpgrader.upgrade(url, isBackdrop = false).ifBlank { url }
         }
     }
     val effectiveReferer = remember(resolvedUrl, referer) {
-        when {
-            !referer.isNullOrBlank() -> referer
-            resolvedUrl.contains("doubanio.com", ignoreCase = true) -> "https://movie.douban.com/"
-            else -> null
-        }
+        PosterUrlUpgrader.resolveReferer(resolvedUrl, referer)
     }
-    return remember(resolvedUrl, effectiveReferer, targetWidth, targetHeight) {
+    return remember(resolvedUrl, effectiveReferer, effWidth, effHeight) {
         val headers = NetworkHeaders.Builder().apply {
-            add("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
+            add("User-Agent", PosterUrlUpgrader.DEFAULT_USER_AGENT)
             if (!effectiveReferer.isNullOrBlank()) add("Referer", effectiveReferer)
         }.build()
         ImageRequest.Builder(context)
             .data(resolvedUrl)
-            .size(targetWidth, targetHeight)
+            .size(effWidth, effHeight)
             .crossfade(false)
             .httpHeaders(headers)
             .memoryCachePolicy(CachePolicy.ENABLED)
@@ -157,13 +138,22 @@ fun TvFilmPosterImage(
     title: String,
     modifier: Modifier = Modifier,
     referer: String? = null,
-    targetWidth: Int = 360,
-    targetHeight: Int = 540,
-    upgradeToHd: Boolean = false,
+    fallbackUrl: String? = null,
+    targetWidth: Int = 540,
+    targetHeight: Int = 810,
+    upgradeToHd: Boolean = true,
     alignment: Alignment = Alignment.Center
 ) {
-    var failed by remember(url) { mutableStateOf(false) }
-    val req = rememberTvImageRequest(url, referer, targetWidth, targetHeight, upgradeToHd)
+    val chain = remember(url, fallbackUrl, upgradeToHd, targetWidth, targetHeight) {
+        val primary = if (upgradeToHd) PosterUrlUpgrader.fallbackChain(url, isBackdrop = targetWidth > targetHeight)
+        else listOfNotNull(url?.trim()?.takeIf(String::isNotBlank))
+        val fallback = if (upgradeToHd) PosterUrlUpgrader.fallbackChain(fallbackUrl, isBackdrop = false)
+        else listOfNotNull(fallbackUrl?.trim()?.takeIf(String::isNotBlank))
+        (primary + fallback).distinct()
+    }
+    var attemptIdx by remember(url, fallbackUrl) { mutableStateOf(0) }
+    val activeUrl = chain.getOrNull(attemptIdx)
+    val req = rememberTvImageRequest(activeUrl, referer, targetWidth, targetHeight, upgradeToHd = false)
 
     Box(
         modifier = modifier.background(
@@ -174,7 +164,7 @@ fun TvFilmPosterImage(
         ),
         contentAlignment = Alignment.Center
     ) {
-        if (req == null || failed) {
+        if (req == null || attemptIdx >= chain.size) {
             Text(
                 text = title,
                 color = ReelColors.Dim,
@@ -192,7 +182,7 @@ fun TvFilmPosterImage(
                 contentDescription = title,
                 contentScale = ContentScale.Crop,
                 alignment = alignment,
-                onError = { failed = true },
+                onError = { attemptIdx += 1 },
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -287,11 +277,20 @@ fun TvFocusCard(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     var isFocused by remember { mutableStateOf(false) }
-    val animatedScale by animateFloatAsState(
-        targetValue = if (isFocused) focusedScale else 1.0f,
-        animationSpec = FocusScaleAnimSpec,
-        label = "tv_focus_scale"
-    )
+    val context = LocalContext.current
+    val useInstantFocus = remember(context) {
+        android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O ||
+            TvHardwareProfile.detect(context).tier == TvDeviceTier.LOW_RAM_STB
+    }
+    val animatedScale = if (useInstantFocus) {
+        if (isFocused) 1.04f else 1.0f
+    } else {
+        animateFloatAsState(
+            targetValue = if (isFocused) focusedScale else 1.0f,
+            animationSpec = FocusScaleAnimSpec,
+            label = "tv_focus_scale"
+        ).value
+    }
 
     val menuKeyMod = if (onMenuClick != null) {
         Modifier.onPreviewKeyEvent { keyEvent ->
@@ -323,6 +322,15 @@ fun TvFocusCard(
         )
     }
 
+    val outerBorderColor = if (useInstantFocus) {
+        if (isFocused) TvFocusRingColor else Color.Transparent
+    } else {
+        animateColorAsState(
+            targetValue = if (isFocused) TvFocusRingColor else Color.Transparent,
+            animationSpec = tween(durationMillis = 140),
+            label = "tv_focus_ring_color"
+        ).value
+    }
     // Apple TV / Infuse double-ring floating halo: GPU-animated scale inside graphicsLayer for 60fps D-pad fluidity
     Box(
         modifier = modifier
@@ -333,7 +341,7 @@ fun TvFocusCard(
                 alpha = if (isFocused) 1.0f else dimUnfocusedAlpha
             }
             .border(
-                border = if (isFocused) FocusedOuterBorder else TransparentBorder,
+                border = BorderStroke(width = if (isFocused) 3.dp else 0.dp, color = outerBorderColor),
                 shape = OuterHaloShape
             )
             .padding(3.dp)
@@ -421,7 +429,10 @@ fun TvActionButton(
             color = textColor,
             fontFamily = TvFontFamily,
             fontSize = 24.sp,
-            fontWeight = if (isFocused || primary) FontWeight.Bold else FontWeight.Medium
+            fontWeight = if (isFocused || primary) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

@@ -318,7 +318,7 @@ class SourceAggregator @Inject constructor(
 
     fun normalizeKey(raw: String): String =
         raw.lowercase()
-            .replace(Regex("(\\s|4k|1080p|720p|hd|bd|蓝光|修复版|中字|国语|粤语|更新至\\d+|全\\d+集|完结)"), "")
+            .replace(Regex("(\\s|4k|1080p|720p|hd|bd|蓝光|修复版|中字|更新至\\d+|全\\d+集|完结)"), "")
             .replace(Regex("[\\p{Punct}（）【】《》·：]"), "")
             .trim()
 }

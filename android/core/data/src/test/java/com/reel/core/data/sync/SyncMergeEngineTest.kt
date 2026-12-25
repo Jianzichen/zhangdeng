@@ -114,4 +114,127 @@ class SyncMergeEngineTest {
         val encodedHandoff = json.encodeToString(HandoffPlayRequest.serializer(), handoff)
         assertEquals(handoff, json.decodeFromString(HandoffPlayRequest.serializer(), encodedHandoff))
     }
+
+    @Test
+    fun mergesSkipConfigsAndCustomLists() {
+        val localSkips = listOf(SyncSkipConfig("m1", introSeconds = 60, outroSeconds = 0))
+        val remoteSkips = listOf(
+            SyncSkipConfig("m1", introSeconds = 60, outroSeconds = 90),
+            SyncSkipConfig("m2", introSeconds = 45, outroSeconds = 30)
+        )
+        val mergedSkips = SyncMergeEngine.mergeSkipConfigs(localSkips, remoteSkips)
+        assertEquals(2, mergedSkips.size)
+        assertEquals(90, mergedSkips.first { it.mediaKey == "m1" }.outroSeconds)
+
+        val localLists = listOf(
+            SyncCustomList("周末影单", 100L, listOf(SyncCustomListItem("a", "A", addedAt = 10L)))
+        )
+        val remoteLists = listOf(
+            SyncCustomList("周末影单", 100L, listOf(SyncCustomListItem("a", "A", addedAt = 10L), SyncCustomListItem("b", "B", addedAt = 20L))),
+            SyncCustomList("给爸妈的剧单", 200L, listOf(SyncCustomListItem("c", "C", addedAt = 30L)))
+        )
+        val mergedLists = SyncMergeEngine.mergeCustomLists(localLists, remoteLists)
+        assertEquals(2, mergedLists.size)
+        assertEquals(2, mergedLists.first { it.name == "周末影单" }.items.size)
+    }
+
+    @Test
+    fun syncHistoryPreservesSnapshotFields() {
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        val rec = SyncHistoryRecord(
+            mediaId = "m1",
+            title = "测试片",
+            siteKey = "s1",
+            siteName = "主源",
+            vodId = "v1",
+            episodeIndex = 2,
+            episodeName = "第3集",
+            positionMs = 45_000L,
+            durationMs = 180_000L,
+            updatedAt = 1000L,
+            routeFlag = "ffm3u8",
+            rawPlayUrl = "https://example.com/ep3.m3u8"
+        )
+        val decoded = json.decodeFromString(SyncHistoryRecord.serializer(), json.encodeToString(SyncHistoryRecord.serializer(), rec))
+        assertEquals("ffm3u8", decoded.routeFlag)
+        assertEquals("https://example.com/ep3.m3u8", decoded.rawPlayUrl)
+    }
+
+    @Test
+    fun mergeHistories_threeTierPreservesCoversWithoutLeakingRawPlayUrlAcrossEpisodes() {
+        // Case 1: Remote is newer (Ep 5) with blank poster/rawUrl; local is older (Ep 1) with poster + Ep 1 rawUrl.
+        // Expected: posterUrl/backdropUrl preserved, site/vod/flag preserved (same site), rawPlayUrl MUST NOT leak from Ep 1!
+        val localEp1 = SyncHistoryRecord(
+            mediaId = "m1",
+            title = "布鲁伊",
+            posterUrl = "https://img/poster.jpg",
+            backdropUrl = "https://img/backdrop.jpg",
+            siteKey = "s1",
+            siteName = "主源",
+            vodId = "v1",
+            episodeIndex = 0,
+            episodeName = "第1集",
+            positionMs = 10_000L,
+            durationMs = 420_000L,
+            updatedAt = 1000L,
+            routeFlag = "ffm3u8",
+            rawPlayUrl = "https://example.com/ep1.m3u8"
+        )
+        val remoteEp5Sparse = SyncHistoryRecord(
+            mediaId = "m1",
+            title = "布鲁伊",
+            posterUrl = null,
+            backdropUrl = "",
+            siteKey = "s1",
+            siteName = "",
+            vodId = "",
+            episodeIndex = 4,
+            episodeName = "第5集",
+            positionMs = 95_000L,
+            durationMs = 420_000L,
+            updatedAt = 2000L,
+            routeFlag = "",
+            rawPlayUrl = ""
+        )
+        val res1 = SyncMergeEngine.mergeHistories(listOf(localEp1), listOf(remoteEp5Sparse), emptyMap(), emptyMap())
+        assertEquals(1, res1.upserts.size)
+        val merged1 = res1.upserts.first()
+        assertEquals("https://img/poster.jpg", merged1.posterUrl)
+        assertEquals("https://img/backdrop.jpg", merged1.backdropUrl)
+        assertEquals("主源", merged1.siteName)
+        assertEquals("v1", merged1.vodId)
+        assertEquals("ffm3u8", merged1.routeFlag)
+        assertEquals("", merged1.rawPlayUrl) // NEVER leak Ep 1 URL into Ep 5!
+
+        // Case 2: Same site + same route + same episode -> rawPlayUrl IS safely preserved.
+        val remoteEp1Sparse = localEp1.copy(posterUrl = null, routeFlag = "", rawPlayUrl = "", updatedAt = 2000L, positionMs = 20_000L)
+        val res2 = SyncMergeEngine.mergeHistories(listOf(localEp1), listOf(remoteEp1Sparse), emptyMap(), emptyMap())
+        assertEquals("https://example.com/ep1.m3u8", res2.upserts.first().rawPlayUrl)
+        assertEquals("https://img/poster.jpg", res2.upserts.first().posterUrl)
+
+        // Case 3: Local is newer but missing posterUrl, older remote has posterUrl -> enriched local MUST be upserted.
+        val localNewerSparse = localEp1.copy(posterUrl = null, updatedAt = 3000L)
+        val remoteOlderFull = localEp1.copy(posterUrl = "https://img/hd.jpg", updatedAt = 1000L)
+        val res3 = SyncMergeEngine.mergeHistories(listOf(localNewerSparse), listOf(remoteOlderFull), emptyMap(), emptyMap())
+        assertEquals(1, res3.upserts.size)
+        assertEquals(3000L, res3.upserts.first().updatedAt)
+        assertEquals("https://img/hd.jpg", res3.upserts.first().posterUrl)
+
+        // Case 4: Different siteKey -> site-level vodId/routeFlag/rawPlayUrl MUST NOT leak across sites.
+        val remoteOtherSite = localEp1.copy(
+            siteKey = "s2", siteName = "", vodId = "", routeFlag = "", rawPlayUrl = "", updatedAt = 2500L
+        )
+        val res4 = SyncMergeEngine.mergeHistories(listOf(localEp1), listOf(remoteOtherSite), emptyMap(), emptyMap())
+        val merged4 = res4.upserts.first()
+        assertEquals("https://img/poster.jpg", merged4.posterUrl)
+        assertEquals("", merged4.vodId)
+        assertEquals("", merged4.routeFlag)
+        assertEquals("", merged4.rawPlayUrl)
+
+        // Case 5: Watchlist preserves non-blank posterUrl even when newer record is blank.
+        val localWl = SyncWatchlistRecord("m1", "布鲁伊", posterUrl = "https://img/wl.jpg", addedAt = 1000L)
+        val remoteWl = SyncWatchlistRecord("m1", "布鲁伊", posterUrl = null, addedAt = 2000L)
+        val wlRes = SyncMergeEngine.mergeWatchlist(listOf(localWl), listOf(remoteWl), emptyMap(), emptyMap())
+        assertEquals("https://img/wl.jpg", wlRes.upserts.first().posterUrl)
+    }
 }

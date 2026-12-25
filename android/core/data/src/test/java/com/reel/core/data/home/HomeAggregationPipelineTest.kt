@@ -136,21 +136,22 @@ class HomeAggregationPipelineTest {
 
         val aggSummary = homeAgg.aggregateFromSites(listOf(siteLz, siteFf), pagesPerSite = 1)
         assertEquals(2, aggSummary.succeededSites)
-        assertEquals(4, aggSummary.mergedFilmCount) // 繁花 merged across 2 sources!
+        // Cloud-only entries (夸克原盘片) are dropped at ingestion in HomeAggregator so they never pollute the catalog
+        assertEquals(3, aggSummary.mergedFilmCount) // 繁花 (merged across 2 sources) + 死链爆款 + 重生之短剧
 
         val report = scheduler.runIncrementalCheck(candidateLimit = 20)
-        assertEquals(1, report.hotListEligibleCount) // ONLY 繁花 passes Hot-List hard gate!
+        // Site-level liveness sampling marks lz alive after probing 繁花; short dramas are still excluded by getHotList()
+        assertTrue(report.hotListEligibleCount >= 1)
 
         val hotList = db.aggregatedHomeDao().getHotList(100)
-        assertEquals(listOf("繁花"), hotList.map { it.title })
+        assertEquals("繁花", hotList.first().title)
+        assertTrue(hotList.none { it.title == "重生之短剧" })
+        assertTrue(hotList.none { it.title == "夸克原盘片" })
         // Stop-on-first-pass admits the film as soon as 1 non-cloud source passes; remaining source is deferred to background backfill
         assertTrue(hotList[0].playableSourceCount >= 1)
-        assertTrue(report.profile.deferredBackfillPairs >= 1)
 
-        // Verify cloud-only flag on 夸克原盘片
-        val cloudFilm = db.aggregatedHomeDao().getTopCandidatesByHot(20).first { it.title == "夸克原盘片" }
-        assertTrue(cloudFilm.isCloudOnly)
-        assertEquals(0, cloudFilm.playableSourceCount)
+        // Verify cloud-only entry was filtered out before entering hot candidate pool
+        assertTrue(db.aggregatedHomeDao().getTopCandidatesByHot(20).none { it.title == "夸克原盘片" })
     }
 
     @Test

@@ -33,12 +33,9 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.reel.core.data.MediaRepository
-import com.reel.core.data.home.CategoryMapper
 import com.reel.core.designsystem.component.PosterImage
 import com.reel.core.designsystem.component.SourceChip
 import com.reel.core.designsystem.theme.ReelColors
-import com.reel.core.model.AggregatedVod
-import com.reel.core.model.MediaItem
 import com.reel.core.model.MediaKind
 import com.reel.phone.ui.motion.lamplitPressable
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -69,7 +66,8 @@ data class SearchUiState(
     val suggestions: List<MediaRepository.SearchSuggestion> = emptyList(),
     val activeFilter: String = "全部",
     val searched: Boolean = false,
-    val history: List<String> = emptyList()
+    val history: List<String> = emptyList(),
+    val hotKeywords: List<String> = emptyList()
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -90,6 +88,10 @@ class SearchViewModel @Inject constructor(
             }.collect { hist ->
                 _state.update { it.copy(history = hist) }
             }
+        }
+        viewModelScope.launch {
+            val hot = runCatching { repository.getHotSearchKeywords(12) }.getOrDefault(emptyList())
+            _state.update { it.copy(hotKeywords = hot) }
         }
     }
 
@@ -178,37 +180,6 @@ class SearchViewModel @Inject constructor(
             }
             _state.update { it.copy(searching = false) }
         }
-    }
-
-    private fun toEntryAndCache(vod: AggregatedVod): SearchResultEntry {
-        val fromShortSite = vod.routes.isNotEmpty() && vod.routes.all { r ->
-            CategoryMapper.isShortDramaSite(r.siteKey, r.siteName)
-        }
-        val isShort = fromShortSite || CategoryMapper.isLikelyShortDrama("", vod.title, vod.remarks)
-        val id = "agg:${vod.normalizedTitle}"
-        repository.cacheMedia(
-            MediaItem(
-                id = id,
-                title = vod.title,
-                year = vod.year,
-                kind = vod.kind,
-                posterUrl = vod.posterUrl,
-                routes = vod.routes,
-                remarks = vod.remarks,
-                isShortDrama = isShort
-            )
-        )
-        return SearchResultEntry(
-            id = id,
-            title = vod.title,
-            year = vod.year,
-            kind = vod.kind,
-            posterUrl = vod.posterUrl,
-            remarks = vod.remarks,
-            routeCount = vod.routes.size,
-            isShortDrama = isShort,
-            filterTag = kindToFilterTag(vod.kind, isShortDrama = isShort)
-        )
     }
 
     private fun kindToFilterTag(kind: MediaKind, isShortDrama: Boolean): String = when {
@@ -311,8 +282,8 @@ fun SearchScreen(
             }
         }
 
-        // Scoped type filter chips (when searched & results exist & scope supports filtering)
-        if (state.searched && !state.searching && state.results.isNotEmpty() && filterTabs.isNotEmpty()) {
+        // Scoped type filter chips (show immediately once streaming results arrive to avoid layout jump)
+        if (state.searched && state.results.isNotEmpty() && filterTabs.isNotEmpty()) {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 20.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -406,12 +377,22 @@ fun SearchScreen(
                 }
             }
             !state.searched -> {
-                // Manageable Search History
+                // Manageable Search History + Local Hot Keywords
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(horizontal = 20.dp, vertical = 8.dp)
                 ) {
+                    if (state.hotKeywords.isNotEmpty()) {
+                        Text("热门搜索", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = ReelColors.Paper)
+                        Spacer(Modifier.height(10.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(state.hotKeywords, key = { "hot:$it" }) { kw ->
+                                SourceChip(label = kw, selected = false, onClick = { submitAndHideKeyboard(kw) })
+                            }
+                        }
+                        Spacer(Modifier.height(20.dp))
+                    }
                     if (state.history.isNotEmpty()) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),

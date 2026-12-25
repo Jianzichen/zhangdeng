@@ -4,6 +4,7 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -26,12 +27,15 @@ import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,7 +77,9 @@ data class HomeUiState(
     val sectionPrefs: List<HomeSectionPref> = HomeSectionDefaults.DEFAULT_SECTIONS,
     val continueWatching: List<WatchHistory> = emptyList(),
     val globalTrending: List<MediaItem> = emptyList(),
-    val globalTrendingSource: String = "TMDB"
+    val globalTrendingSource: String = "TMDB",
+    val blindBoxItem: MediaItem? = null,
+    val blindBoxMood: String = "随机盲盒"
 )
 
 @HiltViewModel
@@ -87,8 +93,13 @@ class HomeViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
+            repository.repairMissingHistoryPosters()
+        }
+        viewModelScope.launch {
             repository.observeContinueWatching().collect { list ->
                 _state.update { it.copy(continueWatching = list) }
+                // Silently prewarm the top 3 Continue Watching items so tapping them starts instantaneously
+                list.take(3).forEach { repository.prewarmMediaForPlayback(it.mediaId) }
             }
         }
         viewModelScope.launch {
@@ -119,6 +130,17 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch {
             repository.removeContinueWatching(mediaId)
         }
+    }
+
+    fun pickBlindBox(mood: String = _state.value.blindBoxMood) {
+        viewModelScope.launch {
+            val picked = repository.pickBlindBox(mood)
+            _state.update { it.copy(blindBoxItem = picked, blindBoxMood = mood) }
+        }
+    }
+
+    fun dismissBlindBox() {
+        _state.update { it.copy(blindBoxItem = null) }
     }
 
     fun refreshIfStale() {
@@ -160,6 +182,7 @@ class HomeViewModel @Inject constructor(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     onOpenFilm: (String) -> Unit,
@@ -182,9 +205,25 @@ fun HomeScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Avoid 1-frame flash of empty Import Guide before Room emits initial state
+    // Warm cinema shimmer skeleton while Room emits initial state (zero blank flash)
     if (!state.sectionsLoaded) {
-        Box(modifier = Modifier.fillMaxSize().background(ReelColors.Ink))
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(ReelColors.Ink)
+                .statusBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            CinemaShimmerBox(Modifier.width(96.dp).height(28.dp), cornerRadius = 6.dp)
+            CinemaShimmerBox(Modifier.fillMaxWidth().height(150.dp), cornerRadius = 8.dp)
+            CinemaShimmerBox(Modifier.width(120.dp).height(20.dp), cornerRadius = 4.dp)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                repeat(3) {
+                    CinemaShimmerBox(Modifier.width(112.dp).height(168.dp), cornerRadius = 6.dp)
+                }
+            }
+        }
         return
     }
 
@@ -236,6 +275,71 @@ fun HomeScreen(
         return
     }
 
+    val pullState = rememberPullToRefreshState()
+
+    state.blindBoxItem?.let { picked ->
+        val moods = listOf("随机盲盒", "下饭神剧", "高分悬疑", "轻松喜剧", "高分电影")
+        AlertDialog(
+            onDismissRequest = viewModel::dismissBlindBox,
+            containerColor = ReelColors.Ink2,
+            title = {
+                Text("掌灯抽片 · 盲盒推荐", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, color = ReelColors.Paper)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(moods) { m ->
+                            SourceChip(
+                                label = m,
+                                selected = m == state.blindBoxMood,
+                                onClick = { viewModel.pickBlindBox(m) }
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        PosterImage(
+                            url = picked.posterUrl,
+                            contentDescription = picked.title,
+                            referer = picked.posterReferer,
+                            modifier = Modifier.width(88.dp)
+                        )
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(picked.title, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = 17.sp, color = ReelColors.Paper, maxLines = 2)
+                            val meta = listOfNotNull(picked.year?.toString(), picked.rawCategory.takeIf(String::isNotBlank), picked.remarks.takeIf(String::isNotBlank)).joinToString(" · ")
+                            if (meta.isNotBlank()) Text(meta, fontSize = 12.sp, color = ReelColors.Lamp, maxLines = 1)
+                            if (picked.synopsis.isNotBlank()) Text(picked.synopsis, fontSize = 12.sp, color = ReelColors.Dim, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.pickBlindBox(state.blindBoxMood) }) {
+                    Text("换一部", color = ReelColors.Dim)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.dismissBlindBox()
+                        onOpenFilm(picked.id)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ReelColors.Lamp, contentColor = ReelColors.LampInk),
+                    shape = RoundedCornerShape(18.dp)
+                ) {
+                    Text("立即观看", fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
+    PullToRefreshBox(
+        isRefreshing = state.refreshing,
+        onRefresh = { viewModel.refreshInBackground(manualRefresh = true) },
+        state = pullState,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ReelColors.Ink)
+    ) {
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -365,26 +469,11 @@ fun HomeScreen(
                                     .padding(end = 8.dp)
                             )
                         }
-                        val refreshSpin = if (state.refreshing) {
-                            val infinite = rememberInfiniteTransition(label = "home_refresh_spin")
-                            infinite.animateFloat(
-                                initialValue = 0f,
-                                targetValue = 360f,
-                                animationSpec = infiniteRepeatable(
-                                    animation = tween(durationMillis = 850, easing = LinearEasing),
-                                    repeatMode = RepeatMode.Restart
-                                ),
-                                label = "home_refresh_angle"
-                            ).value
-                        } else {
-                            0f
-                        }
-                        IconButton(onClick = { viewModel.refreshInBackground(manualRefresh = true) }) {
+                        IconButton(onClick = { viewModel.pickBlindBox() }) {
                             Icon(
-                                Icons.Default.Refresh,
-                                contentDescription = "刷新与体检",
-                                tint = if (state.refreshing) ReelColors.Lamp else ReelColors.Paper,
-                                modifier = Modifier.graphicsLayer { rotationZ = refreshSpin }
+                                Icons.Default.Casino,
+                                contentDescription = "掌灯抽片",
+                                tint = ReelColors.Lamp
                             )
                         }
                         IconButton(onClick = onOpenSearch) {
@@ -402,33 +491,110 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             items(state.continueWatching, key = { "cw:${it.mediaId}" }) { h ->
+                                var menuOpen by remember(h.mediaId) { mutableStateOf(false) }
                                 Column(
                                     modifier = Modifier
                                         .animateItem()
                                         .width(236.dp)
-                                        .lamplitPressable(scaleDown = 0.96f) { onResumeHistory(h) }
+                                        .lamplitPressable(scaleDown = 0.96f, hapticOnClick = true) { onResumeHistory(h) }
                                 ) {
                                     Box {
-                                        StillImage(
-                                            url = h.backdropUrl ?: h.posterUrl,
-                                            contentDescription = h.title,
-                                            progress = h.progressFraction()
-                                        )
+                                        if (!h.backdropUrl.isNullOrBlank()) {
+                                            StillImage(
+                                                url = h.backdropUrl,
+                                                contentDescription = h.title,
+                                                progress = h.progressFraction(),
+                                                fallbackUrl = h.posterUrl
+                                            )
+                                        } else {
+                                            // No wide backdrop: warm cinema stage + uncropped 2:3 mini poster (never stretch vertical cover)
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .aspectRatio(16f / 9f)
+                                                    .background(
+                                                        Brush.linearGradient(listOf(Color(0xFF2D2318), Color(0xFF1A1510))),
+                                                        RoundedCornerShape(4.dp)
+                                                    )
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .padding(10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                ) {
+                                                    PosterImage(
+                                                        url = h.posterUrl,
+                                                        contentDescription = h.title,
+                                                        modifier = Modifier.fillMaxHeight()
+                                                    )
+                                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
+                                                        Text(h.title, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, color = ReelColors.Paper, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                                        Spacer(Modifier.height(4.dp))
+                                                        Text(h.formattedEpisodeLabel().ifBlank { "点击续播" }, fontSize = 11.sp, color = ReelColors.Lamp, maxLines = 1)
+                                                    }
+                                                }
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomCenter)
+                                                        .fillMaxWidth()
+                                                        .height(3.dp)
+                                                        .background(Color(0x33EFE7DA))
+                                                ) {
+                                                    val animCwProg by animateFloatAsState(
+                                                        targetValue = h.progressFraction().coerceIn(0f, 1f),
+                                                        animationSpec = tween(420, easing = LamplitMotion.CinemaEasing),
+                                                        label = "cw_progress_${h.mediaId}"
+                                                    )
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxHeight()
+                                                            .fillMaxWidth(animCwProg)
+                                                            .background(ReelColors.Lamp)
+                                                    )
+                                                }
+                                            }
+                                        }
                                         Box(
                                             modifier = Modifier
                                                 .align(Alignment.TopEnd)
                                                 .padding(6.dp)
-                                                .size(24.dp)
-                                                .background(Color(0x9916130F), CircleShape)
-                                                .clickable { viewModel.removeContinueWatching(h.mediaId) },
-                                            contentAlignment = Alignment.Center
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Close,
-                                                contentDescription = "移除继续观看",
-                                                tint = ReelColors.Paper,
-                                                modifier = Modifier.size(14.dp)
-                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(26.dp)
+                                                    .background(Color(0xA616130F), CircleShape)
+                                                    .clickable { menuOpen = true },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.MoreVert,
+                                                    contentDescription = "更多操作",
+                                                    tint = ReelColors.Paper,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            }
+                                            DropdownMenu(
+                                                expanded = menuOpen,
+                                                onDismissRequest = { menuOpen = false },
+                                                containerColor = ReelColors.Ink2
+                                            ) {
+                                                DropdownMenuItem(
+                                                    text = { Text("查看详情 / 选集", color = ReelColors.Paper) },
+                                                    onClick = {
+                                                        menuOpen = false
+                                                        onOpenFilm(h.mediaId)
+                                                    }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("移出继续观看", color = Color(0xFFE07A5F)) },
+                                                    onClick = {
+                                                        menuOpen = false
+                                                        viewModel.removeContinueWatching(h.mediaId)
+                                                    }
+                                                )
+                                            }
                                         }
                                     }
                                     Spacer(Modifier.height(8.dp))
@@ -735,24 +901,8 @@ fun HomeScreen(
             }
         }
     }
-}
-
-private fun upgradeHomeHeroUrl(raw: String): String {
-    val lower = raw.lowercase()
-    return when {
-        lower.contains("doubanio.com") -> raw
-            .replace("/view/photo/s_ratio_poster/", "/view/photo/l_ratio_poster/")
-            .replace("/view/photo/m_ratio_poster/", "/view/photo/l_ratio_poster/")
-        lower.contains("image.tmdb.org") -> raw
-            .replace("/w185/", "/w1280/")
-            .replace("/w300/", "/w1280/")
-            .replace("/w342/", "/w1280/")
-            .replace("/w500/", "/w1280/")
-            .replace("/w780/", "/w1280/")
-        lower.contains("iqiyipic.com") || lower.contains("qiyipic.com") -> raw
-            .replace("_195_260.", "_480_640.")
-            .replace("_220_308.", "_480_640.")
-            .replace("_260_360.", "_480_640.")
-        else -> raw
     }
 }
+
+private fun upgradeHomeHeroUrl(raw: String): String =
+    com.reel.core.model.PosterUrlUpgrader.upgrade(raw, isBackdrop = true)

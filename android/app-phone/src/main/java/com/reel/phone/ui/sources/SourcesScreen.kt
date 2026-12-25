@@ -374,6 +374,7 @@ fun SourcesScreen(
     var tmdbImg by remember(state.tmdbImageUrl) { mutableStateOf(state.tmdbImageUrl) }
     var tmdbKey by remember(state.tmdbApiKey) { mutableStateOf(state.tmdbApiKey) }
     var pendingDelete by remember { mutableStateOf<SourceConfig?>(null) }
+    var siteFilter by remember { mutableStateOf("全部") }
 
     // Smart clipboard URL detection
     LaunchedEffect(activeTab) {
@@ -755,12 +756,39 @@ fun SourcesScreen(
                     .flatMap { it.sites }
                     .distinctBy { it.key }
                 if (activeSites.isNotEmpty()) {
+                    val siteFilters = listOf("全部", "正常", "冷却中", "异常")
+                    val isErrorCategory: (SiteScanCategory?) -> Boolean = { cat ->
+                        cat != null && cat != SiteScanCategory.OK && cat != SiteScanCategory.JS_UNSUPPORTED && cat != SiteScanCategory.UNSUPPORTED_TYPE
+                    }
+                    val filteredSites = when (siteFilter) {
+                        "正常" -> activeSites.filter { it.key !in state.cooldownSites && !isErrorCategory(state.scanProgress.results[it.key]?.category) && it.isSupportedInM2() }
+                        "冷却中" -> activeSites.filter { it.key in state.cooldownSites }
+                        "异常" -> activeSites.filter { isErrorCategory(state.scanProgress.results[it.key]?.category) || !it.isSupportedInM2() }
+                        else -> activeSites
+                    }
                     item {
                         Spacer(Modifier.height(22.dp))
-                        SectionHeader("当前站点", "${activeSites.size} 个")
+                        SectionHeader("当前站点", "${filteredSites.size} / ${activeSites.size} 个")
                         Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.padding(horizontal = 20.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            siteFilters.forEach { f ->
+                                val selected = f == siteFilter
+                                Surface(
+                                    onClick = { siteFilter = f },
+                                    color = if (selected) ReelColors.Lamp.copy(alpha = 0.16f) else ReelColors.Ink2,
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, if (selected) ReelColors.Lamp else ReelColors.Line)
+                                ) {
+                                    Text(f, color = if (selected) ReelColors.Lamp else ReelColors.Dim, fontSize = 11.5.sp, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
                     }
-                    items(activeSites, key = { it.key }) { site ->
+                    items(filteredSites, key = { it.key }) { site ->
                         val scanRes = state.scanProgress.results[site.key]
                         val isCooldown = site.key in state.cooldownSites
                         Row(

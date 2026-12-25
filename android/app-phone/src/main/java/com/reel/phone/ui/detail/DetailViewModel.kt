@@ -3,11 +3,13 @@ package com.reel.phone.ui.detail
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.reel.core.data.MediaRepository
+import com.reel.core.model.EpisodeMatcher
 import com.reel.core.model.MediaItem
 import com.reel.core.model.PlayRoute
 import com.reel.core.model.WatchHistory
 import com.reel.phone.BuildConfig
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,6 +27,9 @@ data class DetailUiState(
     val media: MediaItem? = null,
     val routeState: RouteState = RouteState.Loading,
     val watchHistory: WatchHistory? = null,
+    val similarItems: List<com.reel.core.model.SimilarRecommendation> = emptyList(),
+    val customLists: List<com.reel.core.model.CustomList> = emptyList(),
+    val inCustomListIds: Set<Long> = emptySet(),
     val isInWatchlist: Boolean = false,
     val isSeen: Boolean = false,
     val message: String? = null
@@ -38,14 +43,46 @@ class DetailViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(DetailUiState())
     val uiState: StateFlow<DetailUiState> = _uiState.asStateFlow()
+    private var loadJob: Job? = null
 
     fun load(mediaId: String) {
-        viewModelScope.launch {
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
             val item = repository.getMediaById(mediaId) ?: return@launch
             val hist = runCatching { repository.getWatchHistory(mediaId) }.getOrNull()
-            _uiState.update { it.copy(media = item, watchHistory = hist, routeState = RouteState.Loading) }
+            // Fast 0ms path: show cached/Room playable routes immediately without flashing Loading
+            val cachedRoutes = runCatching { repository.getCachedPlayableRoutes(item.id) }.getOrDefault(emptyList())
+            val preferredIdx = cachedRoutes.let { list ->
+                val bySite = hist?.siteKey?.takeIf(String::isNotBlank)?.let { sk ->
+                    list.indexOfFirst { it.siteKey == sk && (hist.routeFlag.isBlank() || it.flag == hist.routeFlag) }
+                        .takeIf { it >= 0 }
+                }
+                bySite ?: list.indexOfFirst { it.routeType == com.reel.core.model.RouteType.DIRECT }.takeIf { it >= 0 } ?: 0
+            }
+            _uiState.update {
+                it.copy(
+                    media = if (cachedRoutes.isNotEmpty()) item.copy(routes = cachedRoutes) else item,
+                    watchHistory = hist,
+                    routeState = if (cachedRoutes.isNotEmpty()) RouteState.Ready(cachedRoutes, preferredIdx) else RouteState.Loading
+                )
+            }
+            if (cachedRoutes.isNotEmpty()) {
+                val r = cachedRoutes[preferredIdx]
+                val resumeEp = resolveMatchingEpisode(r.episodes, hist)
+                if (resumeEp != null) {
+                    repository.prewarmEpisode(r, resumeEp)
+                }
+            }
             // Opening a followed show marks any pending episode update as seen
             launch { runCatching { repository.markFollowedShowSeen(mediaId, item.remarks) } }
+
+            // Observe watch history live so returning from Player updates resume CTA & highlight
+            // without resetting the user's manually chosen route or episode chunk.
+            launch {
+                repository.observeWatchHistory(mediaId).collect { latestHist ->
+                    _uiState.update { it.copy(watchHistory = latestHist) }
+                }
+            }
 
             launch {
                 repository.observeIsInWatchlist(mediaId).collect { inList ->
@@ -58,14 +95,67 @@ class DetailViewModel @Inject constructor(
                 }
             }
             launch {
+                repository.observeCustomLists().collect { lists ->
+                    _uiState.update { it.copy(customLists = lists) }
+                }
+            }
+            launch {
+                repository.observeListIdsForMedia(mediaId).collect { ids ->
+                    _uiState.update { it.copy(inCustomListIds = ids) }
+                }
+            }
+            launch {
+                val similar = runCatching { repository.findSimilarPlayableWithReasons(item, 10) }.getOrDefault(emptyList())
+                _uiState.update { it.copy(similarItems = similar) }
+            }
+            launch {
                 val enriched = runCatching { repository.enrichMetadata(item, BuildConfig.TMDB_API_KEY) }.getOrDefault(item)
                 _uiState.update { state ->
-                    // Preserve already-resolved routes when metadata enrichment completes
                     val keepRoutes = state.media?.routes?.takeIf { it.isNotEmpty() } ?: enriched.routes
                     state.copy(media = enriched.copy(routes = keepRoutes))
                 }
+                val sharpened = runCatching { repository.findSimilarPlayableWithReasons(enriched, 10) }.getOrDefault(emptyList())
+                if (sharpened.isNotEmpty()) {
+                    _uiState.update { it.copy(similarItems = sharpened) }
+                }
             }
-            resolveRoutes(item)
+            if (cachedRoutes.isEmpty()) {
+                resolveRoutes(item)
+            }
+        }
+    }
+
+    private fun resolveMatchingEpisode(episodes: List<com.reel.core.model.Episode>, hist: WatchHistory?): com.reel.core.model.Episode? {
+        if (episodes.isEmpty()) return null
+        if (hist == null || hist.positionMs <= 0L) return episodes.first()
+        val idx = EpisodeMatcher.resolveResumeIndex(episodes, hist.episodeName, hist.episodeIndex)
+        return episodes.getOrNull(idx) ?: episodes.first()
+    }
+
+    fun addToCustomList(listId: Long, listName: String) {
+        val item = _uiState.value.media ?: return
+        val alreadyIn = listId in _uiState.value.inCustomListIds
+        viewModelScope.launch {
+            if (alreadyIn) {
+                runCatching { repository.removeMediaFromCustomList(listId, item.id) }
+                _uiState.update { it.copy(message = "已从片单「$listName」移出") }
+            } else {
+                runCatching { repository.addMediaToCustomList(listId, item) }
+                _uiState.update { it.copy(message = "已加入片单「$listName」") }
+            }
+        }
+    }
+
+    fun createAndAddToCustomList(name: String) {
+        val item = _uiState.value.media ?: return
+        val clean = name.trim()
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            val id = runCatching { repository.createCustomList(clean) }.getOrDefault(-1L)
+            if (id > 0L) {
+                runCatching { repository.addMediaToCustomList(id, item) }
+                _uiState.update { it.copy(message = "已新建并加入片单「$clean」") }
+            }
         }
     }
 
@@ -148,9 +238,8 @@ class DetailViewModel @Inject constructor(
         }
         val activeRoute = ready.routes.getOrNull(ready.selectedIndex) ?: return
         val hist = _uiState.value.watchHistory
-        val ep = (if (hist != null) activeRoute.episodes.firstOrNull { it.index == hist.episodeIndex } else null)
-            ?: activeRoute.episodes.firstOrNull()
-            ?: return
+        val epIdx = EpisodeMatcher.resolveResumeIndex(activeRoute.episodes, hist?.episodeName, hist?.episodeIndex)
+        val ep = activeRoute.episodes.getOrNull(epIdx) ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(message = "正在解析「${ep.name}」m3u8 地址并加入离线缓存…") }
             val resolved = runCatching { repository.resolvePlayUrl(activeRoute.siteKey, activeRoute.flag, ep.playUrl) }

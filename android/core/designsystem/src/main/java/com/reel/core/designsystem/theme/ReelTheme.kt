@@ -46,7 +46,8 @@ val ReelTypography = Typography(
         fontWeight = FontWeight.Black,
         fontSize = 36.sp,
         lineHeight = 44.sp,
-        letterSpacing = 1.sp,
+        letterSpacing = 1.4.sp,
+        fontFeatureSettings = "tnum",
         color = ReelColors.Paper
     ),
     headlineLarge = TextStyle(
@@ -54,7 +55,8 @@ val ReelTypography = Typography(
         fontWeight = FontWeight.Black,
         fontSize = 28.sp,
         lineHeight = 34.sp,
-        letterSpacing = 0.5.sp,
+        letterSpacing = 0.8.sp,
+        fontFeatureSettings = "tnum",
         color = ReelColors.Paper
     ),
     headlineMedium = TextStyle(
@@ -69,6 +71,8 @@ val ReelTypography = Typography(
         fontWeight = FontWeight.Bold,
         fontSize = 19.sp,
         lineHeight = 24.sp,
+        letterSpacing = 0.4.sp,
+        fontFeatureSettings = "tnum",
         color = ReelColors.Paper
     ),
     titleMedium = TextStyle(
