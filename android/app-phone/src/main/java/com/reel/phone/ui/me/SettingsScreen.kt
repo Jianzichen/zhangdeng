@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Tune
@@ -48,6 +49,7 @@ import com.reel.core.data.sync.LanSyncEngine
 import com.reel.core.database.prefs.ReelPreferences
 import com.reel.core.designsystem.theme.ReelColors
 import com.reel.phone.BuildConfig
+import com.reel.phone.share.ShareAppBottomSheet
 import com.reel.phone.ui.motion.LamplitMotion
 import com.reel.phone.ui.motion.lamplitPressable
 import com.reel.phone.ui.motion.lamplitStaggeredEntrance
@@ -269,6 +271,8 @@ fun SettingsScreen(
     val snackbar = remember { SnackbarHostState() }
     var confirmClearCache by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
+    var showShareSheet by remember { mutableStateOf(false) }
+    val uiScope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) { viewModel.refreshCacheSize() }
     LaunchedEffect(state.message) {
@@ -410,6 +414,15 @@ fun SettingsScreen(
                 }
                 item {
                     SettingsRowCard(
+                        icon = Icons.Default.Share,
+                        title = "推荐分享掌灯 App",
+                        detail = "微信 / 朋友圈 / QQ / 微博",
+                        onClick = { showShareSheet = true },
+                        modifier = Modifier.lamplitStaggeredEntrance(8)
+                    )
+                }
+                item {
+                    SettingsRowCard(
                         icon = Icons.Default.Info,
                         title = "关于",
                         detail = "v${BuildConfig.VERSION_NAME}",
@@ -513,13 +526,31 @@ fun SettingsScreen(
                 }
             },
             dismissButton = {
-                TextButton(
-                    enabled = state.downloadProgress == null,
-                    onClick = { showAboutDialog = false }
-                ) {
-                    Text("关闭", color = ReelColors.Dim)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        enabled = state.downloadProgress == null,
+                        onClick = {
+                            showAboutDialog = false
+                            showShareSheet = true
+                        }
+                    ) {
+                        Text("分享应用", color = ReelColors.Lamp)
+                    }
+                    TextButton(
+                        enabled = state.downloadProgress == null,
+                        onClick = { showAboutDialog = false }
+                    ) {
+                        Text("关闭", color = ReelColors.Dim)
+                    }
                 }
             }
+        )
+    }
+
+    if (showShareSheet) {
+        ShareAppBottomSheet(
+            onDismiss = { showShareSheet = false },
+            onFeedback = { msg -> uiScope.launch { snackbar.showSnackbar(msg) } }
         )
     }
 
@@ -639,8 +670,8 @@ private fun SettingsSwitchCard(
         ) {
             Icon(icon, contentDescription = null, tint = ReelColors.Lamp, modifier = Modifier.size(20.dp))
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = ReelColors.Paper, maxLines = 1)
-                Text(subtitle, fontSize = 12.sp, color = ReelColors.Dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = ReelColors.Paper, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, fontSize = 12.sp, lineHeight = 17.sp, color = ReelColors.Dim, maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
             Switch(
                 checked = checked,

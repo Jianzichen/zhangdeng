@@ -151,11 +151,15 @@ fun TvSettingsScreen(
                     .width(268.dp)
                     .fillMaxHeight()
                     .onPreviewKeyEvent { keyEvent ->
-                        if (keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.DirectionRight) {
-                            runCatching { rightPaneFirstRequester.requestFocus() }
-                            true
-                        } else {
-                            false
+                        if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (keyEvent.key) {
+                            Key.DirectionRight -> {
+                                runCatching { rightPaneFirstRequester.requestFocus() }
+                                true
+                            }
+                            Key.DirectionUp -> selectedCategory == SettingsCategory.entries.first()
+                            Key.DirectionDown -> selectedCategory == SettingsCategory.entries.last()
+                            else -> false
                         }
                     },
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -217,10 +221,10 @@ fun TvSettingsScreen(
                     .fillMaxHeight()
                     .focusProperties {
                         exit = { direction ->
-                            if (direction == FocusDirection.Left) {
-                                categoryRequesters[selectedCategory] ?: FocusRequester.Default
-                            } else {
-                                FocusRequester.Default
+                            when (direction) {
+                                FocusDirection.Left -> categoryRequesters[selectedCategory] ?: FocusRequester.Default
+                                FocusDirection.Down, FocusDirection.Up, FocusDirection.Right -> FocusRequester.Cancel
+                                else -> FocusRequester.Default
                             }
                         }
                     }

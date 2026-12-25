@@ -4,10 +4,13 @@ import android.content.Context
 import coil3.SingletonImageLoader
 import com.reel.core.data.MediaRepository
 import com.reel.core.data.sync.LanSyncEngine
+import com.reel.core.data.update.MultiSourceApkDownloader
 import com.reel.core.database.prefs.ReelPreferences
 import com.reel.core.player.TvHardwareProfile
 import com.reel.tv.BuildConfig
 import com.reel.tv.ui.home.TvHomeSectionPolicy
+import com.reel.tv.update.TvUpdateChecker
+import kotlinx.coroutines.withContext
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -47,6 +50,8 @@ interface TvLanAdminBridge {
     suspend fun pushSearch(keyword: String): String
     suspend fun updateSetting(key: String, enabled: Boolean): String
     suspend fun clearCache(): String
+    fun createTempApkFile(): File
+    suspend fun verifyAndInstallPushedApk(apkFile: File, expectedSha256: String?, displayName: String): String
 }
 
 @EntryPoint
@@ -154,6 +159,7 @@ class TvLanAdminService @Inject constructor(
 
         val root = buildJsonObject {
             put("ok", true)
+            put("appVersion", BuildConfig.VERSION_NAME)
             put("deviceSummary", hardwareSummary)
             put("cacheSizeText", computeCacheSizeText())
             put("activeLiveSourceId", activeLiveId ?: "")
@@ -290,6 +296,41 @@ class TvLanAdminService @Inject constructor(
             else -> throw IllegalArgumentException("未知设置项：$key")
         }
         return "设置已同步到电视"
+    }
+
+    override fun createTempApkFile(): File {
+        val dir = TvUpdateChecker.resolveWritableUpdateDir(appContext)
+        return File(dir, "pushed-tv-${System.currentTimeMillis()}.apk")
+    }
+
+    override suspend fun verifyAndInstallPushedApk(
+        apkFile: File,
+        expectedSha256: String?,
+        displayName: String
+    ): String {
+        _lanStatusMessage.value = "正在校验手机推送的安装包..."
+        return runCatching {
+            MultiSourceApkDownloader.verifyApkIntegrity(appContext, apkFile, expectedSha256)
+            val dir = TvUpdateChecker.resolveWritableUpdateDir(appContext)
+            val finalFile = File(dir, "zhangdeng-tv-pushed.apk")
+            if (finalFile.exists()) finalFile.delete()
+            if (!apkFile.renameTo(finalFile)) {
+                apkFile.copyTo(finalFile, overwrite = true)
+                apkFile.delete()
+            }
+            _lanStatusMessage.value = "✓ 已收到安装包，正在调起电视安装界面…"
+            val launched = withContext(Dispatchers.Main) {
+                TvUpdateChecker.launchApkInstaller(appContext, finalFile)
+            }
+            if (launched) {
+                "电视已收到「$displayName」并调起安装界面，请在电视上按遥控确认安装"
+            } else {
+                "安装包已传送到电视，请先在电视允许「安装未知应用」后重新推送"
+            }
+        }.onFailure { err ->
+            runCatching { apkFile.delete() }
+            _lanStatusMessage.value = "安装包校验失败：${err.message ?: "请检查文件"}"
+        }.getOrThrow()
     }
 
     override suspend fun clearCache(): String {

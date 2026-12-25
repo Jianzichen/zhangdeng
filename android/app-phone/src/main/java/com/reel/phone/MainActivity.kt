@@ -35,6 +35,7 @@ import com.reel.core.model.WatchHistory
 import com.reel.core.source.spider.SpiderOverlaySilencer
 import com.reel.phone.navigation.ReelNavHost
 import com.reel.phone.player.PlayerActivity
+import com.reel.phone.share.SourceShareHelper
 import com.reel.phone.update.AppUpdateChecker
 import com.reel.phone.update.AppUpdateInfo
 import android.widget.Toast
@@ -82,8 +83,46 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private sealed interface PendingSharedImport {
+        data class Url(val name: String, val url: String) : PendingSharedImport
+        data class LocalJson(val name: String, val rawJson: String) : PendingSharedImport
+    }
+
+    private val pendingSharedImport = mutableStateOf<PendingSharedImport?>(null)
+
+    private fun handleIncomingShareIntent(intent: Intent?) {
+        if (intent == null || intent.action != Intent.ACTION_VIEW) return
+        val data = intent.data ?: return
+        val scheme = data.scheme.orEmpty().lowercase()
+        if (scheme == SourceShareHelper.DEEP_LINK_SCHEME) {
+            val parsed = SourceShareHelper.parseDeepLinkUri(data.toString())
+            if (parsed != null) {
+                pendingSharedImport.value = PendingSharedImport.Url(parsed.name, parsed.url)
+                intent.data = null
+            }
+        } else if (scheme == "content" || scheme == "file") {
+            val raw = runCatching {
+                contentResolver.openInputStream(data)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            }.getOrDefault("").trim()
+            if (raw.startsWith("{") && (raw.contains("\"sites\"") || raw.contains("\"urls\""))) {
+                val fileName = data.lastPathSegment?.substringAfterLast('/')
+                    ?.removeSuffix(".json")
+                    ?.ifBlank { "好友分享源" } ?: "好友分享源"
+                pendingSharedImport.value = PendingSharedImport.LocalJson(fileName, raw)
+                intent.data = null
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingShareIntent(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleIncomingShareIntent(intent)
         syncPhonePortraitPolicy()
         // Always force dark transparent system bars regardless of device light/dark mode
         // Prevents Huawei/HarmonyOS, Xiaomi/HyperOS, OPPO, Vivo from drawing a white bottom bar
@@ -181,6 +220,69 @@ class MainActivity : ComponentActivity() {
                 }
 
                 ReelNavHost()
+
+                pendingSharedImport.value?.let { shared ->
+                    val displayName = when (shared) {
+                        is PendingSharedImport.Url -> shared.name
+                        is PendingSharedImport.LocalJson -> shared.name
+                    }
+                    val detailText = when (shared) {
+                        is PendingSharedImport.Url -> "地址：${shared.url}"
+                        is PendingSharedImport.LocalJson -> "本地 JSON 配置文件（${shared.rawJson.length} 字符）"
+                    }
+                    AlertDialog(
+                        onDismissRequest = { pendingSharedImport.value = null },
+                        containerColor = ReelColors.Ink2,
+                        title = {
+                            Text(
+                                text = "收到朋友分享的影视源",
+                                fontFamily = FontFamily.Serif,
+                                fontWeight = FontWeight.Bold,
+                                color = ReelColors.Paper
+                            )
+                        },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(displayName, color = ReelColors.Lamp, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                Text(detailText, color = ReelColors.BodyText, fontSize = 12.5.sp, lineHeight = 18.sp)
+                                Text(
+                                    "请确认来源可信后再导入（Type 3 爬虫源加载前会自动校验 MD5）。",
+                                    color = ReelColors.Dim,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 17.sp
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    pendingSharedImport.value = null
+                                    updateScope.launch {
+                                        runCatching {
+                                            when (shared) {
+                                                is PendingSharedImport.Url -> repository.importConfigFromUrl(shared.url, shared.name)
+                                                is PendingSharedImport.LocalJson -> repository.importConfigFromJson(shared.rawJson, "share://${shared.name}", shared.name)
+                                            }
+                                            repository.acceptSpiderWarning()
+                                            repository.launchHomeRefreshInBackground(BuildConfig.TMDB_API_KEY, forceRestart = true)
+                                        }.onSuccess {
+                                            Toast.makeText(this@MainActivity, "已导入影视源「$displayName」并刷新首页", Toast.LENGTH_LONG).show()
+                                        }.onFailure { err ->
+                                            Toast.makeText(this@MainActivity, "导入失败：${err.message ?: "请检查源格式"}", Toast.LENGTH_LONG).show()
+                                        }
+                                    }
+                                }
+                            ) {
+                                Text("一键导入并启用", color = ReelColors.Lamp, fontWeight = FontWeight.Bold)
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { pendingSharedImport.value = null }) {
+                                Text("取消", color = ReelColors.Dim)
+                            }
+                        }
+                    )
+                }
 
                 pendingInvite?.let { invite ->
                     AlertDialog(

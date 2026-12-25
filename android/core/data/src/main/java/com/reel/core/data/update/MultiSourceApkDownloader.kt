@@ -102,10 +102,38 @@ object MultiSourceApkDownloader {
         minFileBytes: Long = 500_000L,
         estimatedFallbackBytes: Long = 13_000_000L,
         onProgress: (Int) -> Unit
+    ) = downloadAndVerifyForPackage(
+        context = context,
+        okHttpClient = okHttpClient,
+        candidateUrls = candidateUrls,
+        destApkFile = destApkFile,
+        tmpFile = tmpFile,
+        userAgent = userAgent,
+        expectedPackageName = context.packageName,
+        verifySameSignerAsSelf = true,
+        expectedSha256 = expectedSha256,
+        minFileBytes = minFileBytes,
+        estimatedFallbackBytes = estimatedFallbackBytes,
+        onProgress = onProgress
+    )
+
+    suspend fun downloadAndVerifyForPackage(
+        context: Context,
+        okHttpClient: OkHttpClient,
+        candidateUrls: List<String>,
+        destApkFile: File,
+        tmpFile: File,
+        userAgent: String,
+        expectedPackageName: String,
+        verifySameSignerAsSelf: Boolean = true,
+        expectedSha256: String? = null,
+        minFileBytes: Long = 500_000L,
+        estimatedFallbackBytes: Long = 13_000_000L,
+        onProgress: (Int) -> Unit
     ) = withContext(Dispatchers.IO) {
         if (destApkFile.exists() && destApkFile.length() >= minFileBytes) {
             val cachedValid = runCatching {
-                verifyApkIntegrity(context, destApkFile, expectedSha256)
+                verifyApkIntegrityForPackage(context, destApkFile, expectedPackageName, verifySameSignerAsSelf, expectedSha256)
             }.isSuccess
             if (cachedValid) {
                 onProgress(100)
@@ -159,7 +187,7 @@ object MultiSourceApkDownloader {
                 if (tmpFile.length() < minFileBytes) {
                     error("安装包文件过小或损坏（${tmpFile.length()} 字节）")
                 }
-                verifyApkIntegrity(context, tmpFile, expectedSha256)
+                verifyApkIntegrityForPackage(context, tmpFile, expectedPackageName, verifySameSignerAsSelf, expectedSha256)
                 if (destApkFile.exists()) destApkFile.delete()
                 if (!tmpFile.renameTo(destApkFile)) {
                     tmpFile.copyTo(destApkFile, overwrite = true)
@@ -397,7 +425,22 @@ object MultiSourceApkDownloader {
      * Enforces mandatory APK package name + signing certificate SHA-256 verification
      * and optional file SHA-256 hash verification.
      */
-    fun verifyApkIntegrity(context: Context, apkFile: File, expectedSha256: String?) {
+    fun verifyApkIntegrity(context: Context, apkFile: File, expectedSha256: String?) =
+        verifyApkIntegrityForPackage(
+            context = context,
+            apkFile = apkFile,
+            expectedPackageName = context.packageName,
+            verifySameSignerAsSelf = true,
+            expectedSha256 = expectedSha256
+        )
+
+    fun verifyApkIntegrityForPackage(
+        context: Context,
+        apkFile: File,
+        expectedPackageName: String,
+        verifySameSignerAsSelf: Boolean = true,
+        expectedSha256: String? = null
+    ) {
         // 1. Verify file SHA-256 if provided by version.json
         val expected = expectedSha256?.trim()?.lowercase().orEmpty()
         if (expected.isNotBlank()) {
@@ -407,17 +450,19 @@ object MultiSourceApkDownloader {
             }
         }
 
-        // 2. Always verify package name & signing certificate against the currently installed app
+        // 2. Always verify package name & signing certificate
         val pm = context.packageManager
-        val installedDigests = extractSigningCertDigests(getInstalledPackageInfo(pm, context.packageName))
         val archiveInfo = getArchivePackageInfo(pm, apkFile.absolutePath)
             ?: error("无法解析安装包签名信息（文件可能损坏或被篡改）")
-        if (archiveInfo.packageName != context.packageName) {
-            error("安装包包名不匹配（${archiveInfo.packageName}），已拦截安装")
+        if (archiveInfo.packageName != expectedPackageName) {
+            error("安装包包名不匹配（期望 $expectedPackageName，实际 ${archiveInfo.packageName}），已拦截安装")
         }
-        val apkDigests = extractSigningCertDigests(archiveInfo)
-        if (installedDigests.isEmpty() || apkDigests.isEmpty() || apkDigests != installedDigests) {
-            error("安装包签名校验失败（与当前应用签名不一致，已拦截）")
+        if (verifySameSignerAsSelf) {
+            val installedDigests = extractSigningCertDigests(getInstalledPackageInfo(pm, context.packageName))
+            val apkDigests = extractSigningCertDigests(archiveInfo)
+            if (installedDigests.isEmpty() || apkDigests.isEmpty() || apkDigests != installedDigests) {
+                error("安装包签名校验失败（与当前应用签名不一致，已拦截）")
+            }
         }
     }
 

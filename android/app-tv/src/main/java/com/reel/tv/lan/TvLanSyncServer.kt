@@ -99,6 +99,10 @@ class TvLanSyncServer(
             }.toMap()
 
             val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
+            if (method == "POST" && path == "/api/apk/install") {
+                handleApkInstallPush(s, input, output, headers, contentLength)
+                return
+            }
             if (contentLength < 0 || contentLength > maxBodyBytes) {
                 writeResponse(output, 413, "application/json; charset=utf-8", """{"ok":false,"error":"上传内容超过 5MB 上限"}""")
                 return
@@ -147,6 +151,74 @@ class TvLanSyncServer(
                 else -> writeResponse(output, 404, "application/json; charset=utf-8", """{"ok":false,"error":"未知路径"}""")
             }
         }
+    }
+
+    private fun handleApkInstallPush(
+        socket: Socket,
+        input: BufferedInputStream,
+        output: OutputStream,
+        headers: Map<String, String>,
+        contentLength: Int
+    ) {
+        val bridge = adminBridge
+        if (bridge == null) {
+            writeResponse(output, 503, "application/json; charset=utf-8", """{"ok":false,"error":"当前页面暂不支持推送安装包"}""")
+            return
+        }
+        val maxApkBytes = 80 * 1024 * 1024
+        if (contentLength < 500_000) {
+            writeResponse(output, 400, "application/json; charset=utf-8", """{"ok":false,"error":"安装包文件过小或为空"}""")
+            return
+        }
+        if (contentLength > maxApkBytes) {
+            writeResponse(output, 413, "application/json; charset=utf-8", """{"ok":false,"error":"安装包超过 80MB 上限"}""")
+            return
+        }
+        runCatching { socket.soTimeout = 90_000 }
+        val tmpFile = bridge.createTempApkFile()
+        val expectedSha256 = headers["x-apk-sha256"]?.trim()?.takeIf(String::isNotBlank)
+        val displayName = headers["x-apk-filename"]?.trim()?.takeIf(String::isNotBlank) ?: "zhangdeng-tv.apk"
+        val writeOk = runCatching {
+            tmpFile.outputStream().use { fos ->
+                val buf = ByteArray(32 * 1024)
+                var remaining = contentLength
+                while (remaining > 0) {
+                    val toRead = minOf(buf.size, remaining)
+                    val n = input.read(buf, 0, toRead)
+                    if (n <= 0) break
+                    fos.write(buf, 0, n)
+                    remaining -= n
+                }
+                if (remaining != 0) {
+                    error("安装包传输中断（缺少 $remaining 字节）")
+                }
+            }
+        }
+        if (writeOk.isFailure) {
+            runCatching { tmpFile.delete() }
+            val payload = buildJsonObject {
+                put("ok", false)
+                put("error", writeOk.exceptionOrNull()?.message ?: "接收安装包失败")
+            }.toString()
+            writeResponse(output, 400, "application/json; charset=utf-8", payload)
+            return
+        }
+        runCatching { runBlocking { bridge.verifyAndInstallPushedApk(tmpFile, expectedSha256, displayName) } }
+            .onSuccess { msg ->
+                val payload = buildJsonObject {
+                    put("ok", true)
+                    put("message", msg)
+                }.toString()
+                writeResponse(output, 200, "application/json; charset=utf-8", payload)
+            }
+            .onFailure { err ->
+                runCatching { tmpFile.delete() }
+                val payload = buildJsonObject {
+                    put("ok", false)
+                    put("error", err.message ?: "安装包校验或调起安装失败")
+                }.toString()
+                writeResponse(output, 400, "application/json; charset=utf-8", payload)
+            }
     }
 
     private fun handleAdminGetState(output: OutputStream) {

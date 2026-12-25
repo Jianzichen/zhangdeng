@@ -3,6 +3,7 @@ package com.reel.phone.ui.sources
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -16,6 +17,7 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -39,6 +41,10 @@ import com.reel.core.designsystem.component.SectionHeader
 import com.reel.core.designsystem.theme.ReelColors
 import com.reel.core.model.*
 import com.reel.phone.BuildConfig
+import com.reel.phone.share.ShareChannel
+import com.reel.phone.share.SharedSourcePayload
+import com.reel.phone.share.SourceShareHelper
+import androidx.compose.ui.graphics.asImageBitmap
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -351,6 +357,8 @@ class SourcesViewModel @Inject constructor(
         }
     }
 
+    suspend fun getRawJson(configId: String): String? = repository.getSourceConfigRawJson(configId)
+
     fun consumeMessage() {
         _state.update { it.copy(message = null) }
     }
@@ -370,20 +378,29 @@ fun SourcesScreen(
     var nameInput by remember { mutableStateOf("") }
     var urlInput by remember { mutableStateOf("") }
     var detectedClipUrl by remember { mutableStateOf<String?>(null) }
+    var detectedSharedSource by remember { mutableStateOf<SharedSourcePayload?>(null) }
+    var pendingShareConfig by remember { mutableStateOf<SourceConfig?>(null) }
+    var pendingShareRawJson by remember { mutableStateOf<String?>(null) }
+    val uiScope = rememberCoroutineScope()
     var tmdbBase by remember(state.tmdbBaseUrl) { mutableStateOf(state.tmdbBaseUrl) }
     var tmdbImg by remember(state.tmdbImageUrl) { mutableStateOf(state.tmdbImageUrl) }
     var tmdbKey by remember(state.tmdbApiKey) { mutableStateOf(state.tmdbApiKey) }
     var pendingDelete by remember { mutableStateOf<SourceConfig?>(null) }
     var siteFilter by remember { mutableStateOf("全部") }
 
-    // Smart clipboard URL detection
+    // Smart clipboard URL & shared source token detection
     LaunchedEffect(activeTab) {
         if (activeTab == 0) {
             val clip = clipboard.getText()?.text?.trim().orEmpty()
-            if ((clip.startsWith("http://", true) || clip.startsWith("https://", true)) &&
+            val shared = SourceShareHelper.parseSharedSourceText(clip)
+            if (shared != null && shared.url != urlInput) {
+                detectedSharedSource = shared
+                detectedClipUrl = null
+            } else if ((clip.startsWith("http://", true) || clip.startsWith("https://", true)) &&
                 clip.length < 500 &&
                 clip != urlInput
             ) {
+                detectedSharedSource = null
                 detectedClipUrl = clip
             }
         }
@@ -391,7 +408,12 @@ fun SourcesScreen(
 
     val qrLauncher = rememberLauncherForActivityResult(ScanContract()) { res ->
         val content = res.contents?.trim().orEmpty()
-        if (content.startsWith("http://", true) || content.startsWith("https://", true)) {
+        val shared = SourceShareHelper.parseSharedSourceText(content)
+        if (shared != null) {
+            nameInput = shared.name
+            urlInput = shared.url
+            viewModel.requestImportUrl(shared.url, shared.name)
+        } else if (content.startsWith("http://", true) || content.startsWith("https://", true)) {
             urlInput = content
             viewModel.requestImportUrl(content, nameInput)
         }
@@ -451,7 +473,33 @@ fun SourcesScreen(
                 SectionHeader("导入配置", "支持 JSON / CMS 影视源配置")
                 Spacer(Modifier.height(10.dp))
                 Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (detectedClipUrl != null && urlInput.isBlank()) {
+                    if (detectedSharedSource != null && urlInput.isBlank()) {
+                        val s = detectedSharedSource!!
+                        Surface(
+                            color = ReelColors.Lamp.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, ReelColors.Lamp.copy(alpha = 0.6f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Default.Share, contentDescription = null, tint = ReelColors.Lamp, modifier = Modifier.size(16.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text("检测到朋友分享的影视源：${s.name}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ReelColors.Lamp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(s.url, fontSize = 11.sp, color = ReelColors.Dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                TextButton(onClick = {
+                                    detectedSharedSource = null
+                                    nameInput = s.name
+                                    urlInput = s.url
+                                    viewModel.requestImportUrl(s.url, s.name)
+                                }) { Text("一键导入", color = ReelColors.Lamp, fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                            }
+                        }
+                    } else if (detectedClipUrl != null && urlInput.isBlank()) {
                         Surface(
                             color = ReelColors.Lamp.copy(alpha = 0.12f),
                             shape = RoundedCornerShape(8.dp),
@@ -707,6 +755,21 @@ fun SourcesScreen(
                                         )
                                     }
                                     IconButton(
+                                        onClick = {
+                                            pendingShareConfig = cfg
+                                            pendingShareRawJson = null
+                                            uiScope.launch { pendingShareRawJson = viewModel.getRawJson(cfg.id) }
+                                        },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Share,
+                                            contentDescription = "分享源",
+                                            tint = ReelColors.Lamp,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
+                                    IconButton(
                                         onClick = { pendingDelete = cfg },
                                         modifier = Modifier.size(32.dp)
                                     ) {
@@ -915,6 +978,112 @@ fun SourcesScreen(
                 }
             }
         )
+    }
+
+    pendingShareConfig?.let { cfg ->
+        @OptIn(ExperimentalMaterial3Api::class)
+        ModalBottomSheet(
+            onDismissRequest = { pendingShareConfig = null },
+            containerColor = ReelColors.Ink2,
+            contentColor = ReelColors.Paper
+        ) {
+            val isHttpSource = cfg.url.startsWith("http://", ignoreCase = true) || cfg.url.startsWith("https://", ignoreCase = true)
+            val qrBmp = remember(cfg.id, cfg.name, cfg.url, isHttpSource) {
+                if (isHttpSource) SourceShareHelper.generateSourceQrBitmap(cfg.name, cfg.url, 420) else null
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "分享影视源 · ${cfg.name}",
+                    fontFamily = FontFamily.Serif,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    color = ReelColors.Paper
+                )
+                if (isHttpSource) {
+                    Text(
+                        text = "好友用「掌灯」扫码或复制口令打开 App，即可一键导入该源。",
+                        fontSize = 12.5.sp,
+                        color = ReelColors.Dim
+                    )
+                    if (qrBmp != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(176.dp)
+                                .align(Alignment.CenterHorizontally)
+                                .background(androidx.compose.ui.graphics.Color.White, RoundedCornerShape(10.dp))
+                                .padding(8.dp)
+                        ) {
+                            Image(
+                                bitmap = qrBmp.asImageBitmap(),
+                                contentDescription = "分享影视源二维码",
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                val msg = SourceShareHelper.shareSourceUrl(context, cfg.name, cfg.url, ShareChannel.WECHAT_FRIEND)
+                                pendingShareConfig = null
+                                uiScope.launch { snackbar.showSnackbar(msg) }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = ReelColors.Lamp, contentColor = ReelColors.LampInk),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("微信好友", fontWeight = FontWeight.Bold, fontSize = 13.sp) }
+                        OutlinedButton(
+                            onClick = {
+                                val msg = SourceShareHelper.shareSourceUrl(context, cfg.name, cfg.url, ShareChannel.QQ_FRIEND)
+                                pendingShareConfig = null
+                                uiScope.launch { snackbar.showSnackbar(msg) }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("QQ 好友", color = ReelColors.Paper, fontSize = 13.sp) }
+                        OutlinedButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(SourceShareHelper.buildShareText(cfg.name, cfg.url)))
+                                pendingShareConfig = null
+                                uiScope.launch { snackbar.showSnackbar("已复制一键导入口令") }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("复制口令", color = ReelColors.Lamp, fontSize = 13.sp) }
+                    }
+                } else {
+                    Text(
+                        text = "该源为本地 JSON 配置，可直接发送 .json 文件给朋友；对方点击文件选择「用掌灯打开」即可一键导入。",
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp,
+                        color = ReelColors.Dim
+                    )
+                }
+                if (pendingShareRawJson != null) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                val msg = SourceShareHelper.shareSourceJsonFile(context, cfg.name, pendingShareRawJson!!, ShareChannel.WECHAT_FRIEND)
+                                pendingShareConfig = null
+                                uiScope.launch { snackbar.showSnackbar(msg) }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("发送 .json（微信）", color = ReelColors.Paper, fontSize = 12.sp) }
+                        OutlinedButton(
+                            onClick = {
+                                val msg = SourceShareHelper.shareSourceJsonFile(context, cfg.name, pendingShareRawJson!!, ShareChannel.SYSTEM_MORE)
+                                pendingShareConfig = null
+                                uiScope.launch { snackbar.showSnackbar(msg) }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("更多发送 .json", color = ReelColors.Lamp, fontSize = 12.sp) }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+            }
+        }
     }
 
     pendingDelete?.let { cfg ->

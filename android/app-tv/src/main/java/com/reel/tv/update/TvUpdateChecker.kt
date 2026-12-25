@@ -216,7 +216,7 @@ object TvUpdateChecker {
         }
     }
 
-    private fun resolveWritableUpdateDir(context: Context): File {
+    internal fun resolveWritableUpdateDir(context: Context): File {
         val candidates = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
             listOfNotNull(
                 context.externalCacheDir,
@@ -241,7 +241,7 @@ object TvUpdateChecker {
         return File(context.cacheDir, "updates").apply { mkdirs() }
     }
 
-    private fun launchApkInstaller(context: Context, apkFile: File): Boolean {
+    internal fun launchApkInstaller(context: Context, apkFile: File): Boolean {
         val needsNewTask = context !is Activity
         val pm = context.packageManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !pm.canRequestPackageInstalls()) {

@@ -787,11 +787,12 @@ private fun PlayerScreen(
 
     fun advanceToNextEpisodeIdempotent(sourceTag: String) {
         val curUrl = activeUrl
-        if (curUrl.isBlank() || lastAdvancedFromUrl == curUrl) return
+        val advKey = "$activeRouteIdx|$activeEpIndex|$curUrl"
+        if (curUrl.isBlank() || lastAdvancedFromUrl == advKey) return
         val eps = currentRoutes.getOrNull(activeRouteIdx)?.episodes.orEmpty()
         val nextIdx = activeEpIndex + 1
         val nextEp = eps.getOrNull(nextIdx) ?: return
-        lastAdvancedFromUrl = curUrl
+        lastAdvancedFromUrl = advKey
         saveProgressNow()
         nextEpCountdownSec = -1
         introSkipDisabledForThisEp = false
@@ -805,12 +806,20 @@ private fun PlayerScreen(
     }
 
     // Single lifecycle-scoped Player.Listener:
-    // - Item 8: Keeps isPlaying strictly synced with ExoPlayer (fixes returning from Home/lock screen!)
+    // - Item 8: Keeps isPlaying synced with playWhenReady (never flashes pause icon during brief buffering!)
     // - Item 4: Prevents duplicate STATE_ENDED listeners from jumping ep 1 -> ep 3!
     DisposableEffect(playerInstance) {
         val listener = object : Player.Listener {
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                isPlaying = playWhenReady
+            }
+
             override fun onIsPlayingChanged(playing: Boolean) {
-                isPlaying = playing
+                if (playing) {
+                    isPlaying = true
+                } else if (!playerInstance.playWhenReady) {
+                    isPlaying = false
+                }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -1127,9 +1136,16 @@ private fun PlayerScreen(
                 val eps = currentRoutes.getOrNull(activeRouteIdx)?.episodes.orEmpty()
                 val hasNext = activeEpIndex + 1 < eps.size
                 val remainSec = if (durationMs > 0L) ((durationMs - positionMs).coerceAtLeast(0L) / 1000L).toInt() else Int.MAX_VALUE
-                if (isPlaying && hasNext && outroSkipSec > 0 && remainSec in 1..outroSkipSec) {
+                if (isPlaying && sleepTimerMode == -1 && outroSkipSec > 0 && remainSec in 1..outroSkipSec) {
+                    sleepTimerMode = 0
+                    isPlaying = false
+                    nextEpCountdownSec = -1
+                    controller.exoPlayer?.pause()
+                    controller.setVolume(1f)
+                    Toast.makeText(context, "睡眠定时：已播完本集并暂停", Toast.LENGTH_SHORT).show()
+                } else if (isPlaying && hasNext && outroSkipSec > 0 && remainSec in 1..outroSkipSec) {
                     advanceToNextEpisodeIdempotent("outro_skip")
-                } else if (isPlaying && hasNext && durationMs > 60_000L && remainSec in 1..15 && nextEpDismissedForIdx != activeEpIndex) {
+                } else if (isPlaying && hasNext && sleepTimerMode != -1 && durationMs > 60_000L && remainSec in 1..15 && nextEpDismissedForIdx != activeEpIndex) {
                     lastPositiveCountdownSec = remainSec
                     nextEpCountdownSec = remainSec
                 } else {
@@ -1167,10 +1183,10 @@ private fun PlayerScreen(
         }
     }
 
-    // Auto-hide controls after 3.5s
-    LaunchedEffect(controlsVisible, drawerMode) {
-        if (controlsVisible && drawerMode == null) {
-            delay(3500L)
+    // Auto-hide controls after 4s ONLY when actively playing & not scrubbing
+    LaunchedEffect(controlsVisible, drawerMode, isScrubbingSlider, isPlaying) {
+        if (controlsVisible && drawerMode == null && !isScrubbingSlider && isPlaying) {
+            delay(4_000L)
             controlsVisible = false
         }
     }
@@ -1180,8 +1196,6 @@ private fun PlayerScreen(
     var dragBasePosMs by remember { mutableLongStateOf(0L) }
     var dragDeltaMs by remember { mutableLongStateOf(0L) }
     var dragTargetPosMs by remember { mutableLongStateOf(0L) }
-    var doubleTapHint by remember { mutableStateOf<String?>(null) } // "rw" | "ff" | null
-    var doubleTapJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     Box(
         modifier = Modifier
@@ -1491,28 +1505,6 @@ private fun PlayerScreen(
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
-                )
-            }
-        }
-
-        AnimatedVisibility(
-            visible = doubleTapHint != null,
-            enter = fadeIn(tween(120)) + scaleIn(initialScale = 0.86f, animationSpec = tween(160, easing = LamplitMotion.CinemaEasing)),
-            exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.92f, animationSpec = tween(160)),
-            modifier = Modifier
-                .align(if (doubleTapHint == "ff") Alignment.CenterEnd else Alignment.CenterStart)
-                .padding(horizontal = 56.dp)
-        ) {
-            Surface(
-                color = Color(0xCC16130F),
-                shape = RoundedCornerShape(22.dp)
-            ) {
-                Text(
-                    text = if (doubleTapHint == "ff") "+10s ››" else "‹‹ -10s",
-                    color = ReelColors.Lamp,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
                 )
             }
         }
@@ -1914,7 +1906,7 @@ private fun PlayerScreen(
             }
         }
 
-        // Next episode 15s countdown pill (placed ABOVE controls overlay so tap ALWAYS hits "立即下集"!)
+        // Next episode 15s countdown pill (placed ABOVE controls overlay with tap isolation so tap ALWAYS hits "立即下集"!)
         AnimatedVisibility(
             visible = nextEpCountdownSec > 0 && !isLocked && drawerMode == null,
             enter = fadeIn(tween(180)),
@@ -1923,7 +1915,14 @@ private fun PlayerScreen(
                 .align(Alignment.BottomEnd)
                 .padding(end = 22.dp, bottom = 96.dp)
         ) {
-            Surface(color = ReelColors.Ink2.copy(alpha = 0.96f), shape = RoundedCornerShape(22.dp)) {
+            Surface(
+                color = ReelColors.Ink2.copy(alpha = 0.96f),
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier.clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {}
+            ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
@@ -1937,13 +1936,14 @@ private fun PlayerScreen(
                         onClick = { advanceToNextEpisodeIdempotent("countdown_btn") },
                         colors = ButtonDefaults.buttonColors(containerColor = ReelColors.Lamp, contentColor = ReelColors.LampInk),
                         shape = RoundedCornerShape(16.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier.heightIn(min = 38.dp)
                     ) { Text("立即下集", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                 }
             }
         }
 
-        // Right-side Drawer for Routes or Episodes with smooth slide-in
+        // Right-side Drawer for Routes or Episodes with smooth slide-in (absorbs empty taps so drawer stays open)
         AnimatedVisibility(
             visible = drawerMode != null,
             enter = slideInHorizontally(
@@ -1961,7 +1961,12 @@ private fun PlayerScreen(
         ) {
             Surface(
                 color = ReelColors.Ink.copy(alpha = 0.96f),
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {}
             ) {
                 Column(Modifier.padding(20.dp)) {
                     Text(
@@ -2082,6 +2087,16 @@ private fun PlayerScreen(
                                                 controller.attachExternalSubtitle(Uri.fromFile(file), mime, activeExtSubName ?: "在线字幕")
                                             }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
                                                 Text(lbl, color = ReelColors.Paper, fontSize = 11.sp)
+                                            }
+                                        }
+                                        if (subOffsetMs != 0L) {
+                                            OutlinedButton(onClick = {
+                                                subOffsetMs = 0L
+                                                val file = subtitleSearchClient.writeShiftedSubtitleFile(context.cacheDir, "active_sub.$activeExtSubExt", activeExtSubText!!, 0L)
+                                                val mime = if (activeExtSubExt == "vtt") MimeTypes.TEXT_VTT else MimeTypes.APPLICATION_SUBRIP
+                                                controller.attachExternalSubtitle(Uri.fromFile(file), mime, activeExtSubName ?: "在线字幕")
+                                            }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
+                                                Text("归零", color = ReelColors.Lamp, fontSize = 11.sp)
                                             }
                                         }
                                     }
@@ -2281,15 +2296,18 @@ private fun PlayerScreen(
                                         onClick = {
                                             dlnaStatus = "正在接力至 ${peer.deviceName}…"
                                             scope.launch {
+                                                val curRoute = currentRoutes.getOrNull(activeRouteIdx)
                                                 val req = com.reel.core.data.sync.HandoffPlayRequest(
                                                     mediaId = mediaId,
                                                     title = title,
                                                     posterUrl = posterUrl,
                                                     backdropUrl = backdropUrl,
-                                                    siteKey = activeSiteKey,
-                                                    siteName = siteName,
-                                                    vodId = vodId,
-                                                    episodeIndex = (activeEpIndex - 1).coerceAtLeast(0),
+                                                    siteKey = curRoute?.siteKey ?: activeSiteKey,
+                                                    siteName = curRoute?.siteName ?: siteName,
+                                                    routeFlag = curRoute?.flag ?: activeFlag,
+                                                    vodId = curRoute?.vodId ?: vodId,
+                                                    rawPlayUrl = activeUrl,
+                                                    episodeIndex = activeEpIndex,
                                                     episodeName = activeEpName,
                                                     positionMs = positionMs,
                                                     durationMs = durationMs

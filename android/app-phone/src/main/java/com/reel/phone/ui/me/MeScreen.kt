@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -44,6 +45,7 @@ import com.reel.core.model.MediaKind
 import com.reel.core.model.WatchHistory
 import com.reel.core.model.YearStats
 import com.reel.phone.player.PlayerActivity
+import com.reel.phone.share.ShareAppBottomSheet
 import com.reel.phone.ui.motion.lamplitPressable
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.*
@@ -157,6 +159,7 @@ fun MeScreen(
     var showCreateListDialog by remember { mutableStateOf(false) }
     var pendingDeleteList by remember { mutableStateOf<CustomList?>(null) }
     var newListName by remember { mutableStateOf("") }
+    var showShareSheet by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = ReelColors.Ink,
@@ -191,6 +194,9 @@ fun MeScreen(
                 color = ReelColors.Paper,
                 modifier = Modifier.weight(1f)
             )
+            IconButton(onClick = { showShareSheet = true }) {
+                Icon(Icons.Default.Share, contentDescription = "分享掌灯 App", tint = ReelColors.Paper)
+            }
             IconButton(onClick = onOpenSettings) {
                 Icon(Icons.Default.Settings, contentDescription = "设置", tint = ReelColors.Paper)
             }
@@ -674,6 +680,13 @@ fun MeScreen(
             dismissButton = {
                 TextButton(onClick = { showCreateListDialog = false }) { Text("取消", color = ReelColors.Dim) }
             }
+        )
+    }
+
+    if (showShareSheet) {
+        ShareAppBottomSheet(
+            onDismiss = { showShareSheet = false },
+            onFeedback = { msg -> uiScope.launch { snackbarHostState.showSnackbar(msg) } }
         )
     }
 

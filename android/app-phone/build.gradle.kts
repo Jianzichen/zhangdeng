@@ -22,8 +22,8 @@ android {
         applicationId = "com.reel.phone"
         minSdk = 26
         targetSdk = 35
-        versionCode = 21
-        versionName = "0.3.1"
+        versionCode = 22
+        versionName = "0.3.2"
         buildConfigField("String", "TMDB_API_KEY", "\"$tmdbApiKey\"")
     }
 
@@ -70,6 +70,7 @@ dependencies {
     implementation(project(":core:data"))
 
     implementation(libs.okhttp)
+    implementation(libs.kotlinx.serialization.json)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)

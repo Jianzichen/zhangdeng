@@ -277,6 +277,8 @@ fun TvLiveScreen(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
                         useController = false
+                        isFocusable = false
+                        isFocusableInTouchMode = false
                         setKeepContentOnPlayerReset(true)
                         resizeMode = resizeModes[resizeModeIdx].first
                         playerViewRef = this

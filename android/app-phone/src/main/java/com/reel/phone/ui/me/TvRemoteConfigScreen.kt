@@ -41,6 +41,8 @@ import com.reel.core.data.MediaRepository
 import com.reel.core.designsystem.theme.ReelColors
 import com.reel.core.model.SourceConfig
 import com.reel.phone.ui.sources.PortraitCaptureActivity
+import com.reel.phone.update.TvApkPushManager
+import com.reel.phone.update.TvRemoteRelease
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -52,9 +54,20 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.io.File
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
+
+data class TvApkPushState(
+    val checking: Boolean = false,
+    val latestRelease: TvRemoteRelease? = null,
+    val downloadedApkFile: File? = null,
+    val stageText: String = "",
+    val progressPct: Int? = null,
+    val isWorking: Boolean = false,
+    val errorText: String? = null
+)
 
 sealed interface TvConnectState {
     data object Idle : TvConnectState
@@ -67,10 +80,74 @@ sealed interface TvConnectState {
 class TvRemoteConfigViewModel @Inject constructor(
     private val repository: MediaRepository,
     private val okHttpClient: OkHttpClient,
-    private val lanSyncEngine: com.reel.core.data.sync.LanSyncEngine
+    private val lanSyncEngine: com.reel.core.data.sync.LanSyncEngine,
+    private val tvApkPushManager: TvApkPushManager
 ) : ViewModel() {
 
     val syncState = lanSyncEngine.uiState
+
+    private val _apkPushState = MutableStateFlow(TvApkPushState())
+    val apkPushState: StateFlow<TvApkPushState> = _apkPushState.asStateFlow()
+
+    fun checkLatestTvRelease() {
+        if (_apkPushState.value.checking || _apkPushState.value.isWorking) return
+        viewModelScope.launch {
+            _apkPushState.update { it.copy(checking = true, errorText = null, stageText = "正在获取最新 TV 版安装包信息…") }
+            tvApkPushManager.fetchLatestTvRelease()
+                .onSuccess { rel ->
+                    _apkPushState.update { it.copy(checking = false, latestRelease = rel, stageText = "已获取最新版本 v${rel.versionName}") }
+                }
+                .onFailure { err ->
+                    _apkPushState.update { it.copy(checking = false, stageText = "", errorText = err.message ?: "获取版本失败") }
+                }
+        }
+    }
+
+    fun downloadLatestTvApk(autoPushToUrl: String? = null) {
+        if (_apkPushState.value.isWorking) return
+        viewModelScope.launch {
+            _apkPushState.update { it.copy(isWorking = true, errorText = null, progressPct = 0, stageText = "正在查询最新 TV 版…") }
+            val release = _apkPushState.value.latestRelease ?: tvApkPushManager.fetchLatestTvRelease().getOrElse { err ->
+                _apkPushState.update { it.copy(isWorking = false, progressPct = null, stageText = "", errorText = err.message ?: "查询 TV 版本失败") }
+                return@launch
+            }
+            _apkPushState.update { it.copy(latestRelease = release, stageText = "正在下载掌灯 TV v${release.versionName}…") }
+            val apkFile = tvApkPushManager.downloadTvApk(release) { pct ->
+                _apkPushState.update { it.copy(progressPct = pct, stageText = "正在下载掌灯 TV v${release.versionName}（$pct%）…") }
+            }.getOrElse { err ->
+                _apkPushState.update { it.copy(isWorking = false, progressPct = null, stageText = "", errorText = err.message ?: "下载失败") }
+                return@launch
+            }
+            _apkPushState.update { it.copy(downloadedApkFile = apkFile, progressPct = 100, stageText = "TV v${release.versionName} 已下载就绪") }
+            if (!autoPushToUrl.isNullOrBlank()) {
+                pushApkFileToTvInternal(autoPushToUrl, apkFile)
+            } else {
+                _apkPushState.update { it.copy(isWorking = false, progressPct = null) }
+                _message.value = "已下载掌灯 TV v${release.versionName}，连接电视后可一键推送安装"
+            }
+        }
+    }
+
+    fun pushApkFileToTv(tvBaseUrl: String, apkFile: File) {
+        if (_apkPushState.value.isWorking) return
+        viewModelScope.launch {
+            _apkPushState.update { it.copy(isWorking = true, errorText = null, progressPct = 0) }
+            pushApkFileToTvInternal(tvBaseUrl, apkFile)
+        }
+    }
+
+    private suspend fun pushApkFileToTvInternal(tvBaseUrl: String, apkFile: File) {
+        _apkPushState.update { it.copy(progressPct = 0, stageText = "正在推送安装包到电视…", errorText = null) }
+        tvApkPushManager.pushApkToTv(tvBaseUrl, apkFile) { pct ->
+            _apkPushState.update { it.copy(progressPct = pct, stageText = if (pct >= 100) "电视正在校验并调起安装界面…" else "正在推送到电视（$pct%）…") }
+        }.onSuccess { msg ->
+            _apkPushState.update { it.copy(isWorking = false, progressPct = null, stageText = msg, downloadedApkFile = apkFile) }
+            _message.value = msg
+        }.onFailure { err ->
+            _apkPushState.update { it.copy(isWorking = false, progressPct = null, stageText = "", errorText = err.message ?: "推送失败") }
+            _message.value = "推送安装包失败：${err.message ?: "请确认电视端已升级到支持推送的版本"}"
+        }
+    }
 
     fun sendRemoteKey(key: String) {
         val tv = lanSyncEngine.uiState.value.trustedPeers.firstOrNull {
@@ -187,7 +264,10 @@ class TvRemoteConfigViewModel @Inject constructor(
                         if (cfg.url.startsWith("http://", ignoreCase = true) || cfg.url.startsWith("https://", ignoreCase = true)) {
                             put("url", cfg.url)
                         } else {
-                            error("该源为本地配置，请在下方控制台选择本地 JSON 文件推送")
+                            // RB-11: Support 1-tap pushing locally imported JSON phone configs too!
+                            val rawJson = repository.getSourceConfigRawJson(cfg.id)
+                                ?: error("未找到本地配置内容，请在下方控制台选择本地 JSON 文件推送")
+                            put("json", rawJson)
                         }
                     }
                     val req = Request.Builder()
@@ -229,15 +309,40 @@ fun TvRemoteConfigScreen(
     val message by viewModel.message.collectAsState()
     val syncState by viewModel.syncState.collectAsState()
     val connectState by viewModel.connectState.collectAsState()
+    val apkPushState by viewModel.apkPushState.collectAsState()
     var remoteSearchInput by remember { mutableStateOf("") }
     val busy by viewModel.busy.collectAsState()
     val snackbar = remember { SnackbarHostState() }
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     val tvUrl = (connectState as? TvConnectState.Connected)?.url
+    val pairedTv = syncState.trustedPeers.firstOrNull {
+        it.deviceType == com.reel.core.data.sync.SyncDeviceType.TV
+    }
+    val effectiveTvTargetUrl = tvUrl ?: pairedTv?.let { "http://${it.host}:9978" }
     var manualInput by remember { mutableStateOf("") }
     var showSyncSheet by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+
+    val apkPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null && effectiveTvTargetUrl != null) {
+            val dest = File(context.cacheDir, "tv_updates").apply { mkdirs() }.let { File(it, "picked-tv.apk") }
+            val copied = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    dest.outputStream().use { out -> input.copyTo(out) }
+                }
+                dest.exists() && dest.length() >= 500_000L
+            }.getOrDefault(false)
+            if (copied) {
+                viewModel.pushApkFileToTv(effectiveTvTargetUrl, dest)
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.checkLatestTvRelease()
+    }
 
     val filePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         pendingFileCallback?.onReceiveValue(if (uri != null) arrayOf(uri) else null)
@@ -309,9 +414,6 @@ fun TvRemoteConfigScreen(
             }
 
             // N10: Wireless D-Pad Remote & Keyboard Search Push to paired TV
-            val pairedTv = syncState.trustedPeers.firstOrNull {
-                it.deviceType == com.reel.core.data.sync.SyncDeviceType.TV
-            }
             if (pairedTv != null) {
                 Surface(
                     color = ReelColors.Ink2,
@@ -354,6 +456,21 @@ fun TvRemoteConfigScreen(
                     }
                 }
             }
+
+            // Feature #1: Phone downloads latest TV APK & pushes to TV for installation
+            TvApkPushCard(
+                state = apkPushState,
+                tvTargetUrl = effectiveTvTargetUrl,
+                onDownloadAndPush = { viewModel.downloadLatestTvApk(autoPushToUrl = effectiveTvTargetUrl) },
+                onDownloadOnly = { viewModel.downloadLatestTvApk(autoPushToUrl = null) },
+                onRepush = {
+                    val file = apkPushState.downloadedApkFile
+                    val target = effectiveTvTargetUrl
+                    if (file != null && target != null) viewModel.pushApkFileToTv(target, file)
+                },
+                onPickLocalApk = { apkPickerLauncher.launch("application/vnd.android.package-archive") },
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+            )
 
             when (val cs = connectState) {
                 is TvConnectState.Idle -> {
@@ -638,5 +755,105 @@ fun TvRemoteConfigScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun TvApkPushCard(
+    state: TvApkPushState,
+    tvTargetUrl: String?,
+    onDownloadAndPush: () -> Unit,
+    onDownloadOnly: () -> Unit,
+    onRepush: () -> Unit,
+    onPickLocalApk: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = ReelColors.Ink2,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, ReelColors.Line),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = state.latestRelease?.let { "推送 TV 版更新 · 最新 v${it.versionName}" } ?: "下载并推送 TV 版 APK",
+                    color = ReelColors.Lamp,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (state.checking) {
+                    CircularProgressIndicator(color = ReelColors.Lamp, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                }
+            }
+            if (state.stageText.isNotBlank()) {
+                Text(state.stageText, color = ReelColors.BodyText, fontSize = 12.sp, lineHeight = 17.sp)
+            }
+            state.errorText?.let { err ->
+                Text(err, color = ReelColors.LiveRed, fontSize = 12.sp, lineHeight = 17.sp)
+            }
+            state.progressPct?.let { pct ->
+                LinearProgressIndicator(
+                    progress = { (pct / 100f).coerceIn(0f, 1f) },
+                    color = ReelColors.Lamp,
+                    trackColor = ReelColors.Ink3,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (tvTargetUrl != null) {
+                    Button(
+                        enabled = !state.isWorking,
+                        onClick = onDownloadAndPush,
+                        colors = ButtonDefaults.buttonColors(containerColor = ReelColors.Lamp, contentColor = ReelColors.LampInk),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            if (state.isWorking) "处理中…" else "下载并推送安装",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    if (state.downloadedApkFile != null && !state.isWorking) {
+                        OutlinedButton(
+                            onClick = onRepush,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(8.dp)
+                        ) { Text("重推已下载包", color = ReelColors.Paper, fontSize = 12.sp) }
+                    }
+                    OutlinedButton(
+                        enabled = !state.isWorking,
+                        onClick = onPickLocalApk,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        shape = RoundedCornerShape(8.dp)
+                    ) { Text("本地 APK", color = ReelColors.Dim, fontSize = 12.sp) }
+                } else {
+                    OutlinedButton(
+                        enabled = !state.isWorking,
+                        onClick = onDownloadOnly,
+                        border = BorderStroke(1.dp, ReelColors.Lamp.copy(alpha = 0.5f)),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            if (state.downloadedApkFile != null) "已下载就绪（连接电视后可推送）"
+                            else if (state.isWorking) "下载中…"
+                            else "预下载最新 TV 版 APK",
+                            color = ReelColors.Lamp,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
     }
 }

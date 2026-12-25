@@ -174,6 +174,9 @@ interface SourceConfigDao {
     @Query("SELECT * FROM source_configs WHERE isActive = 1 ORDER BY updatedAt DESC")
     suspend fun getAllActive(): List<SourceConfigEntity>
 
+    @Query("SELECT * FROM source_configs WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): SourceConfigEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: SourceConfigEntity)
 

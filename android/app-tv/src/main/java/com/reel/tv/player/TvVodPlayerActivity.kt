@@ -186,7 +186,11 @@ class TvVodPlayerActivity : ComponentActivity() {
 
         setContent {
             ReelTheme {
-                CompositionLocalProvider(LocalDensity provides tvNormalizedDensity) {
+                val elderMode by prefs.tvElderModeEnabled.collectAsState(initial = false)
+                val effectiveDensity = remember(targetDensity, elderMode) {
+                    Density(density = targetDensity, fontScale = if (elderMode) 1.15f else 1.0f)
+                }
+                CompositionLocalProvider(LocalDensity provides effectiveDensity) {
                     TvVodPlayerContent(
                         mediaId = mediaId,
                         initialRouteIndex = initialRoute,
@@ -341,19 +345,36 @@ private fun TvVodPlayerContent(
     var seekOriginMs by remember { mutableLongStateOf(-1L) }
     var lastBackMs by remember { mutableLongStateOf(0L) }
     var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var introSkippedForKey by remember { mutableStateOf("") }
     var subTracks by remember { mutableStateOf<List<com.reel.core.player.SubtitleTrackInfo>>(emptyList()) }
     var subBgAlpha by remember { mutableFloatStateOf(0.55f) }
     val episodeFocusRequester = remember { FocusRequester() }
     val settingsFocusRequester = remember { FocusRequester() }
     val nextEpPlayFocusRequester = remember { FocusRequester() }
+    val nextEpCancelFocusRequester = remember { FocusRequester() }
+    var nextEpSelectedAction by remember { mutableIntStateOf(0) } // 0=立即播放, 1=取消
     val showNextEpCard = nextEpCountdownSec > 0 &&
         panel == VodOverlayPanel.NONE &&
         routes.getOrNull(routeIndex)?.episodes?.getOrNull(episodeIndex + 1) != null
 
     LaunchedEffect(showNextEpCard) {
         if (showNextEpCard) {
-            delay(50L)
-            runCatching { nextEpPlayFocusRequester.requestFocus() }
+            nextEpSelectedAction = 0
+            repeat(8) {
+                delay(40L)
+                if (runCatching { nextEpPlayFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
+            }
+        }
+    }
+
+    LaunchedEffect(toastMsg) {
+        if (toastMsg.isNotBlank() &&
+            !toastMsg.contains("正在") &&
+            !toastMsg.contains("失败") &&
+            !toastMsg.contains("超时")
+        ) {
+            delay(3_500L)
+            toastMsg = ""
         }
     }
 
@@ -410,6 +431,10 @@ private fun TvVodPlayerContent(
         val ep = r.episodes.getOrNull(eIdx) ?: return
         routeIndex = rIdx
         episodeIndex = eIdx
+        isPaused = false
+        pausedSinceMs = 0L
+        showBurnInDimmer = false
+        nextEpCountdownSec = -1
         toastMsg = "正在起播：${r.siteName} · ${ep.name}"
         showHud = true
         timeoutJob?.cancel()
@@ -744,12 +769,44 @@ private fun TvVodPlayerContent(
         startPlayback(safeRoute, safeEp, resumeMs)
     }
 
-    // Single lifecycle-scoped listener (prevents duplicate STATE_ENDED skips & keeps isPaused accurate)
+    fun playNextEpisodeNow() {
+        val r = routes.getOrNull(routeIndex) ?: return
+        val nextEp = episodeIndex + 1
+        if (nextEp >= r.episodes.size) return
+        lastAdvancedKey = "$routeIndex|$episodeIndex"
+        nextEpCountdownSec = -1
+        saveProgressNow()
+        failoverState.reset()
+        startPlayback(routeIndex, nextEp, 0L)
+    }
+
+    fun dismissNextEpCard() {
+        nextEpDismissedForIndex = episodeIndex
+        nextEpCountdownSec = -1
+    }
+
+    // Single lifecycle-scoped listener (prevents duplicate STATE_ENDED skips & never falsely marks buffering as paused)
     DisposableEffect(playerInstance) {
         val exo = playerInstance
         val listener = object : Player.Listener {
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                isPaused = !playWhenReady
+                if (playWhenReady) {
+                    pausedSinceMs = 0L
+                    showBurnInDimmer = false
+                } else if (pausedSinceMs == 0L) {
+                    pausedSinceMs = System.currentTimeMillis()
+                }
+            }
             override fun onIsPlayingChanged(playing: Boolean) {
-                isPaused = !playing
+                if (playing) {
+                    isPaused = false
+                    pausedSinceMs = 0L
+                    showBurnInDimmer = false
+                } else if (!exo.playWhenReady) {
+                    isPaused = true
+                    if (pausedSinceMs == 0L) pausedSinceMs = System.currentTimeMillis()
+                }
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_ENDED) {
@@ -776,6 +833,7 @@ private fun TvVodPlayerContent(
             val f = subtitleSearchClient.writeShiftedSubtitleFile(context.cacheDir, "lan_pushed.$ext", payload.content, 0L)
             val mime = if (ext == "vtt") androidx.media3.common.MimeTypes.TEXT_VTT else androidx.media3.common.MimeTypes.APPLICATION_SUBRIP
             controller.attachExternalSubtitle(android.net.Uri.fromFile(f), mime, payload.title, payload.lang)
+            subTracks = controller.getSubtitleTracks()
             toastMsg = "已挂载手机推送字幕：${payload.title.take(18)}"
         }
     }
@@ -861,17 +919,33 @@ private fun TvVodPlayerContent(
             ) {
                 showHud = false
             }
-            if (isPaused && pausedSinceMs > 0L && System.currentTimeMillis() - pausedSinceMs >= 5 * 60 * 1000L) {
+            if (isPaused && controller.exoPlayer?.playWhenReady == false &&
+                pausedSinceMs > 0L && System.currentTimeMillis() - pausedSinceMs >= 5 * 60 * 1000L
+            ) {
                 showBurnInDimmer = true
             }
             val r = routes.getOrNull(routeIndex)
             val hasNext = r != null && episodeIndex + 1 < r.episodes.size
             val remainSec = if (durationMs > 0L) ((durationMs - positionMs).coerceAtLeast(0L) / 1000L).toInt() else Int.MAX_VALUE
+            val epKey = "$routeIndex|$episodeIndex"
+
+            // RB-3: Auto-skip intro once per episode on TV (mirrors Phone behavior)
+            if (!isPaused && introSkipSec > 0 && durationMs > introSkipSec * 1000L + 5_000L &&
+                introSkippedForKey != epKey && positionMs in 1_000L..(introSkipSec * 1000L - 500L)
+            ) {
+                introSkippedForKey = epKey
+                controller.seekTo(introSkipSec * 1000L)
+                positionMs = introSkipSec * 1000L
+                toastMsg = "已自动跳过片头 ${introSkipSec} 秒"
+            }
 
             if (!isPaused && hasNext && outroSkipSec > 0 && remainSec <= outroSkipSec) {
-                nextEpCountdownSec = -1
-                failoverState.reset()
-                startPlayback(routeIndex, episodeIndex + 1, 0L)
+                if (lastAdvancedKey != epKey) {
+                    lastAdvancedKey = epKey
+                    nextEpCountdownSec = -1
+                    failoverState.reset()
+                    startPlayback(routeIndex, episodeIndex + 1, 0L)
+                }
             } else if (!isPaused && hasNext && durationMs > 60_000L && remainSec in 1..15 && nextEpDismissedForIndex != episodeIndex) {
                 val sec = remainSec.coerceAtMost(8)
                 lastPositiveCountdownSec = sec
@@ -921,7 +995,7 @@ private fun TvVodPlayerContent(
     }
 
     // D-pad shortcut contract
-    LaunchedEffect(panel, isPaused, showBurnInDimmer, routeIndex, episodeIndex, showNextEpCard) {
+    LaunchedEffect(panel, isPaused, showBurnInDimmer, routeIndex, episodeIndex, showNextEpCard, nextEpSelectedAction) {
         registerKeyHandler { event ->
             if (event.action != KeyEvent.ACTION_DOWN) return@registerKeyHandler false
             val isPlaybackControlKey = when (event.keyCode) {
@@ -940,14 +1014,13 @@ private fun TvVodPlayerContent(
             lastInteractionMs = System.currentTimeMillis()
             if (showBurnInDimmer) {
                 showBurnInDimmer = false
-                pausedSinceMs = System.currentTimeMillis()
+                pausedSinceMs = if (isPaused) System.currentTimeMillis() else 0L
                 return@registerKeyHandler true
             }
             when (event.keyCode) {
                 KeyEvent.KEYCODE_BACK -> {
                     if (showNextEpCard) {
-                        nextEpDismissedForIndex = episodeIndex
-                        nextEpCountdownSec = -1
+                        dismissNextEpCard()
                         true
                     } else if (panel != VodOverlayPanel.NONE) {
                         panel = VodOverlayPanel.NONE
@@ -966,9 +1039,10 @@ private fun TvVodPlayerContent(
                     }
                 }
                 KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                    // Let the focused "立即播放" / "取消" button handle OK when next-episode card is showing!
+                    // Direct deterministic dispatch on next-episode card (never falls through to pause!)
                     if (showNextEpCard) {
-                        false
+                        if (nextEpSelectedAction == 0) playNextEpisodeNow() else dismissNextEpCard()
+                        true
                     } else if (panel == VodOverlayPanel.NONE) {
                         val playing = controller.togglePlayPause()
                         isPaused = !playing
@@ -986,7 +1060,9 @@ private fun TvVodPlayerContent(
                 }
                 KeyEvent.KEYCODE_DPAD_LEFT -> {
                     if (showNextEpCard) {
-                        false
+                        nextEpSelectedAction = 0
+                        runCatching { nextEpPlayFocusRequester.requestFocus() }
+                        true
                     } else if (panel == VodOverlayPanel.NONE) {
                         val step = if (event.repeatCount > 2) 30_000L else 10_000L
                         val cur = controller.currentPositionMs()
@@ -1008,7 +1084,9 @@ private fun TvVodPlayerContent(
                 }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> {
                     if (showNextEpCard) {
-                        false
+                        nextEpSelectedAction = 1
+                        runCatching { nextEpCancelFocusRequester.requestFocus() }
+                        true
                     } else if (panel == VodOverlayPanel.NONE) {
                         val step = if (event.repeatCount > 2) 30_000L else 10_000L
                         val cur = controller.currentPositionMs()
@@ -1053,6 +1131,8 @@ private fun TvVodPlayerContent(
                 PlayerView(ctx).apply {
                     useController = false
                     controllerAutoShow = false
+                    isFocusable = false
+                    isFocusableInTouchMode = false
                     hideController()
                     this.resizeMode = resizeMode
                     playerViewRef = this
@@ -1061,6 +1141,19 @@ private fun TvVodPlayerContent(
             update = { view ->
                 view.useController = false
                 view.resizeMode = resizeMode
+                view.subtitleView?.apply {
+                    val bgColor = android.graphics.Color.argb((subBgAlpha * 255).toInt().coerceIn(0, 230), 22, 19, 15)
+                    setStyle(
+                        androidx.media3.ui.CaptionStyleCompat(
+                            android.graphics.Color.parseColor("#EFE7DA"),
+                            bgColor,
+                            android.graphics.Color.TRANSPARENT,
+                            androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                            android.graphics.Color.BLACK,
+                            null
+                        )
+                    )
+                }
             },
             modifier = Modifier.fillMaxSize()
         )
@@ -1249,7 +1342,7 @@ private fun TvVodPlayerContent(
                 val rawEps = curRoute?.episodes.orEmpty()
                 val displayEps = if (reverseEpisodes) rawEps.mapIndexed { i, ep -> i to ep }.reversed() else rawEps.mapIndexed { i, ep -> i to ep }
                 val episodeRowState = rememberLazyListState()
-                LaunchedEffect(panel, episodeIndex, reverseEpisodes) {
+                LaunchedEffect(panel) {
                     if (panel == VodOverlayPanel.BOTTOM_EPISODES) {
                         val posInDisplay = displayEps.indexOfFirst { it.first == episodeIndex }
                         if (posInDisplay >= 0) {
@@ -1404,8 +1497,11 @@ private fun TvVodPlayerContent(
                     text = if (subTracks.isEmpty()) "片头片尾预设（当前片源为内嵌硬字幕）" else "字幕与片头片尾",
                     color = ReelColors.Lamp, fontFamily = TvFontFamily, fontWeight = FontWeight.Bold, fontSize = 15.sp
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    listOf(Triple("国产剧", 90, 120), Triple("动漫", 90, 90), Triple("美韩剧", 60, 90)).forEach { (lbl, iS, oS) ->
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(end = 24.dp)
+                ) {
+                    itemsIndexed(listOf(Triple("国产剧", 90, 120), Triple("动漫", 90, 90), Triple("美韩剧", 60, 90))) { _, (lbl, iS, oS) ->
                         TvActionButton(
                             text = "$lbl ${iS}/${oS}s",
                             onClick = {
@@ -1416,33 +1512,81 @@ private fun TvVodPlayerContent(
                             }
                         )
                     }
-                    TvActionButton(
-                        text = if (subBgAlpha >= 0.85f) "字幕黑底：深" else "字幕黑底：柔",
-                        onClick = {
-                            subBgAlpha = if (subBgAlpha >= 0.85f) 0.55f else 0.94f
-                            scope.launch { prefs.setSubtitleBgAlpha(subBgAlpha) }
+                    item {
+                        TvActionButton(
+                            text = if (subBgAlpha >= 0.85f) "字幕黑底：深" else "字幕黑底：柔",
+                            onClick = {
+                                subBgAlpha = if (subBgAlpha >= 0.85f) 0.55f else 0.94f
+                                scope.launch { prefs.setSubtitleBgAlpha(subBgAlpha) }
+                            }
+                        )
+                    }
+                    item {
+                        TvActionButton(
+                            text = "设片头(${introSkipSec}s)",
+                            onClick = {
+                                val sec = (positionMs / 1000L).toInt().coerceIn(0, 600)
+                                introSkipSec = sec
+                                val id = media?.id ?: return@TvActionButton
+                                scope.launch { historyDao.saveSkipConfig(SkipConfigEntity(id, introSkipSec, outroSkipSec)) }
+                                toastMsg = "已记住本剧跳过片头 ${sec} 秒"
+                            }
+                        )
+                    }
+                    item {
+                        TvActionButton(
+                            text = "设片尾(${outroSkipSec}s)",
+                            onClick = {
+                                val remain = ((durationMs - positionMs).coerceAtLeast(0L) / 1000L).toInt().coerceIn(0, 600)
+                                outroSkipSec = remain
+                                val id = media?.id ?: return@TvActionButton
+                                scope.launch { historyDao.saveSkipConfig(SkipConfigEntity(id, introSkipSec, outroSkipSec)) }
+                                toastMsg = "已记住本剧提前 ${remain} 秒跳片尾"
+                            }
+                        )
+                    }
+                    if (introSkipSec > 0 || outroSkipSec > 0) {
+                        item {
+                            TvActionButton(
+                                text = "清除片头尾",
+                                onClick = {
+                                    introSkipSec = 0
+                                    outroSkipSec = 0
+                                    val id = media?.id ?: return@TvActionButton
+                                    scope.launch { historyDao.deleteSkipConfig(id) }
+                                    toastMsg = "已清除本剧片头片尾设置"
+                                }
+                            )
                         }
-                    )
-                    TvActionButton(
-                        text = "设片头(${introSkipSec}s)",
-                        onClick = {
-                            val sec = (positionMs / 1000L).toInt().coerceIn(0, 600)
-                            introSkipSec = sec
-                            val id = media?.id ?: return@TvActionButton
-                            scope.launch { historyDao.saveSkipConfig(SkipConfigEntity(id, introSkipSec, outroSkipSec)) }
-                            toastMsg = "已记住本剧跳过片头 ${sec} 秒"
+                    }
+                }
+                if (subTracks.isNotEmpty()) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(end = 24.dp)
+                    ) {
+                        item {
+                            TvActionButton(
+                                text = "关闭字幕",
+                                primary = subTracks.none { it.isSelected },
+                                onClick = {
+                                    controller.disableSubtitles()
+                                    subTracks = controller.getSubtitleTracks()
+                                    toastMsg = "已关闭软字幕"
+                                }
+                            )
                         }
-                    )
-                    TvActionButton(
-                        text = "设片尾(${outroSkipSec}s)",
-                        onClick = {
-                            val remain = ((durationMs - positionMs).coerceAtLeast(0L) / 1000L).toInt().coerceIn(0, 600)
-                            outroSkipSec = remain
-                            val id = media?.id ?: return@TvActionButton
-                            scope.launch { historyDao.saveSkipConfig(SkipConfigEntity(id, introSkipSec, outroSkipSec)) }
-                            toastMsg = "已记住本剧提前 ${remain} 秒跳片尾"
+                        itemsIndexed(subTracks) { _, st ->
+                            TvActionButton(
+                                text = st.label,
+                                primary = st.isSelected,
+                                onClick = {
+                                    controller.selectSubtitleTrack(st.groupIndex, st.trackIndex)
+                                    subTracks = controller.getSubtitleTracks()
+                                }
+                            )
                         }
-                    )
+                    }
                 }
                 if (audioTracks.size > 1) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1490,31 +1634,32 @@ private fun TvVodPlayerContent(
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         TvActionButton(
                             text = "立即播放",
-                            primary = true,
+                            primary = nextEpSelectedAction == 0,
                             modifier = Modifier.focusRequester(nextEpPlayFocusRequester),
-                            onClick = {
-                                lastAdvancedKey = "$routeIndex|$episodeIndex"
-                                nextEpCountdownSec = -1
-                                saveProgressNow()
-                                failoverState.reset()
-                                startPlayback(routeIndex, episodeIndex + 1, 0L)
-                            }
+                            onFocused = { nextEpSelectedAction = 0 },
+                            onClick = { playNextEpisodeNow() }
                         )
                         TvActionButton(
                             text = "取消",
-                            onClick = {
-                                nextEpDismissedForIndex = episodeIndex
-                                nextEpCountdownSec = -1
-                            }
+                            primary = nextEpSelectedAction == 1,
+                            modifier = Modifier.focusRequester(nextEpCancelFocusRequester),
+                            onFocused = { nextEpSelectedAction = 1 },
+                            onClick = { dismissNextEpCard() }
                         )
                     }
                 }
             }
         }
 
-        // OLED burn-in dimmer after 5 minutes paused
+        // OLED burn-in dimmer after 5 minutes truly paused (live-updating clock)
         if (showBurnInDimmer) {
-            val clock = remember { SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date()) }
+            var dimmerClock by remember { mutableStateOf(SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())) }
+            LaunchedEffect(showBurnInDimmer) {
+                while (showBurnInDimmer) {
+                    dimmerClock = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+                    delay(30_000L)
+                }
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1522,7 +1667,7 @@ private fun TvVodPlayerContent(
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(text = clock, color = ReelColors.Dim, fontSize = 56.sp, fontWeight = FontWeight.Light)
+                    Text(text = dimmerClock, color = ReelColors.Dim, fontSize = 56.sp, fontWeight = FontWeight.Light)
                     Spacer(Modifier.height(8.dp))
                     Text(text = "已暂停，按任意键恢复观影", color = ReelColors.Faint, fontSize = 15.sp)
                 }

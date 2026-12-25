@@ -562,6 +562,9 @@ class MediaRepository @Inject constructor(
         }
     }
 
+    suspend fun getSourceConfigRawJson(configId: String): String? =
+        sourceConfigDao.getById(configId)?.rawJson?.takeIf(String::isNotBlank)
+
     suspend fun getActiveConfig(): SourceConfig? {
         val enabled = getEnabledConfigs()
         if (enabled.isEmpty()) return null

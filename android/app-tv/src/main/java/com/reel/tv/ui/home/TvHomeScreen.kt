@@ -432,7 +432,8 @@ fun TvHomeScreen(
                                 TvActionButton(text = "看电视直播", onClick = onOpenLive)
                             }
                         }
-                    } else if (showHeroStage && stage != null) {
+                    } else if (showHeroStage) {
+                        stage.let { heroStage ->
                         Column(
                             modifier = Modifier
                                 .align(Alignment.BottomStart)
@@ -441,7 +442,7 @@ fun TvHomeScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Text(
-                                text = stage.title,
+                                text = heroStage.title,
                                 color = ReelColors.Paper,
                                 fontFamily = TvSerifFontFamily,
                                 fontWeight = FontWeight.Black,
@@ -449,16 +450,16 @@ fun TvHomeScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (stage.pills.isNotEmpty()) {
+                            if (heroStage.pills.isNotEmpty()) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    stage.pills.take(4).forEachIndexed { idx, pill ->
+                                    heroStage.pills.take(4).forEachIndexed { idx, pill ->
                                         TvMetaPill(text = pill, highlighted = idx == 0)
                                     }
                                 }
                             }
-                            if (stage.synopsis.isNotBlank()) {
+                            if (heroStage.synopsis.isNotBlank()) {
                                 Text(
-                                    text = stage.synopsis,
+                                    text = heroStage.synopsis,
                                     color = ReelColors.BodyText,
                                     fontFamily = TvFontFamily,
                                     fontSize = 21.sp,
@@ -467,6 +468,7 @@ fun TvHomeScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                        }
                         }
                     }
                 }

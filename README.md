@@ -24,8 +24,8 @@
 
 ## 下载安装
 
-- **手机 / 平板版最新 APK（v0.3.1）**：[zhangdeng-v0.3.1-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/v0.3.1/zhangdeng-v0.3.1-release.apk)（Android 8.0+）
-- **TV 大屏版最新 APK（v0.2.1）**：[zhangdeng-tv-v0.2.1-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/tv-v0.2.1/zhangdeng-tv-v0.2.1-release.apk)（Android 5.0+，兼容智能电视、4K 投影仪、蓝光机与机顶盒）
+- **手机 / 平板版最新 APK（v0.3.2）**：[zhangdeng-v0.3.2-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/v0.3.2/zhangdeng-v0.3.2-release.apk)（Android 8.0+）
+- **TV 大屏版最新 APK（v0.2.2）**：[zhangdeng-tv-v0.2.2-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/tv-v0.2.2/zhangdeng-tv-v0.2.2-release.apk)（Android 5.0+，兼容智能电视、4K 投影仪、蓝光机与机顶盒）
 - **全部历史版本与更新日志**：[GitHub Releases](https://github.com/Jianzichen/zhangdeng/releases/latest)
 
 > 手机 / 平板端安装后可在 **「我的 → 右上角设置 → 关于 → 检查更新」** 一键检测新版本；TV 端可在 **「设置 → 缓存与更新 → 检查新版本」** 检测更新。
@@ -66,6 +66,12 @@
 - `assets/`：掌灯矢量图标（SVG）
 
 ## 更新日志
+
+### 手机 / 平板版 v0.3.2 & TV 版 v0.2.2（2026-12-25）
+- **手机端下载最新 TV 版 APK 并局域网流式推送安装**：在「设置 → 连接掌灯 TV」新增 TV 安装包下载与推送卡片，支持预下载、重推已下载包、选择本地 APK 推送，以及一键推送手机本地 JSON 影视源；下载时强制校验 `com.reel.tv` 包名、签名证书与 SHA-256，TV 端新增 `/api/apk/install` `32KB` 流式落盘校验并调起系统安装界面（防低内存盒子 OOM）。
+- **分享掌灯 App**：新增 `900×1260` 暖黑琥珀风格二维码推荐海报生成，支持直调**微信好友 / 朋友圈 / QQ 好友 / 微博 / 复制下载链接 / 系统分享**（入口位于「我的」顶栏及「设置 / 关于」）。
+- **一键分享影视源给朋友的掌灯 App**：支持 `zhangdeng://import-source` 深链、带文案口令、二维码及 `.json` 配置文件直发；支持从微信/QQ 直接点击深链或 `.json` 文件用掌灯打开一键导入，且扫码与剪贴板均自动识别好友分享源。
+- **双端设置与播放器全面治理**：修复手机设置页开关说明文字截断、TV 设置二级菜单按上下右越界跳回一级分类、TV 播中缓冲误弹「已暂停+时钟」烧屏屏保、双端末尾「立即播放/立即下集」点不中或变暂停、手机→TV 接力 `episodeIndex` 少 1 集；补齐 TV 自动跳片头与片尾防连跳、上键设置第 3 行横向可滚与软字幕真实切换/黑底生效、切换正/倒序不抢焦点与长辈模式字号同步；修复手机拖动进度/暂停时控制栏自动隐藏、睡眠定时「播完本集」与片尾跳过防冲突及右侧抽屉留白防误关。
 
 ### 手机 / 平板版 v0.3.1 & TV 版 v0.2.1（2026-12-25）
 - **纯本地 HLS 播中去广告 & 广告源头降权治本（零画面遮罩）**：新增多维 `HlsAdFilter` 自动切除第三方 m3u8 播中 5–45 秒赌博/贴片广告（含 RFC 8216 `AES-128` 隐式 IV 保真与 35% 误删保护下限）；新增持久化广告源降权名单与 `RouteAdRanker` 分级选线（干净直连 → 自动命中插播广告 → 手动标记硬广 → 解析/网盘）；双端播放页一键「有广告·换干净源」（自动标记旧站并秒切干净直连源）及设置页重置名单；软字幕（SRT/VTT/ASS）自动清洗博彩/棋牌/网址垃圾推广词。
@@ -207,5 +213,5 @@ cd android
 ./gradlew :app-tv:assembleRelease
 ```
 输出 APK 分别位于：
-- 手机 / 平板版：`android/app-phone/build/outputs/apk/release/zhangdeng-v0.3.1-release.apk`
-- TV 大屏版：`android/app-tv/build/outputs/apk/release/zhangdeng-tv-v0.2.1-release.apk`
+- 手机 / 平板版：`android/app-phone/build/outputs/apk/release/zhangdeng-v0.3.2-release.apk`
+- TV 大屏版：`android/app-tv/build/outputs/apk/release/zhangdeng-tv-v0.2.2-release.apk`
