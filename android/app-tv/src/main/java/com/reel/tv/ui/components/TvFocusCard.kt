@@ -352,7 +352,7 @@ fun TvFocusCard(
                 shape = shape
             )
             .onFocusChanged { st ->
-                val now = st.isFocused
+                val now = st.isFocused || st.hasFocus
                 if (now != isFocused) {
                     isFocused = now
                     onFocusState?.invoke(now)
@@ -443,6 +443,7 @@ fun TvIconActionButton(
     contentDescription: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    iconModifier: Modifier = Modifier,
     dangerOnFocus: Boolean = false,
     onFocused: (() -> Unit)? = null
 ) {
@@ -492,7 +493,7 @@ fun TvIconActionButton(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = tint,
-            modifier = Modifier.size(26.dp)
+            modifier = iconModifier.size(26.dp)
         )
     }
 }

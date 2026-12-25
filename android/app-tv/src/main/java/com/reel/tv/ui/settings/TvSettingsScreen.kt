@@ -114,19 +114,14 @@ fun TvSettingsScreen(
     LaunchedEffect(enterContentTick) {
         if (enterContentTick > 0) {
             val target = categoryRequesters[selectedCategory] ?: categoryRequesters.getValue(SettingsCategory.SOURCES)
-            repeat(5) {
+            repeat(8) {
                 delay(45L)
                 if (runCatching { target.requestFocus() }.isSuccess) return@LaunchedEffect
             }
         }
     }
 
-    LaunchedEffect(importTick) {
-        if (importTick > 0 && showLanDialog) {
-            delay(700L)
-            showLanDialog = false
-        }
-    }
+    // Keep QR dialog open after import so phone console stays uninterrupted (and persistent server stays alive even after close!)
 
     LaunchedEffect(state.statusMessage) {
         if (state.statusMessage.isNotBlank() && !state.statusMessage.contains("正在")) {
@@ -475,6 +470,24 @@ fun TvSettingsScreen(
                                 onToggle = viewModel::toggleVodPrefetch
                             )
                         }
+                        item {
+                            ToggleSettingRow(
+                                title = "智能过滤片源插播广告",
+                                description = "本地自动识别并切除第三方 m3u8 中途插入的 5–45 秒赌博/贴片广告（异常片源自动放行）",
+                                enabled = state.hlsAdFilterEnabled,
+                                onToggle = viewModel::toggleHlsAdFilter
+                            )
+                        }
+                        if (state.adPenalizedSiteCount > 0) {
+                            item {
+                                ActionSettingRow(
+                                    title = "广告源自动降权名单",
+                                    description = "已自动/手动降权 ${state.adPenalizedSiteCount} 个含广告站点，选线时将自动优先避开",
+                                    buttonText = "重置名单",
+                                    onClick = viewModel::clearAdSitePenalties
+                                )
+                            }
+                        }
                         item { SubHeader("存储清理与版本更新") }
                         if (!state.elderModeEnabled) {
                             item {
@@ -559,7 +572,6 @@ fun TvSettingsScreen(
     if (showLanDialog) {
         LanQrDialog(
             statusMessage = state.statusMessage,
-            onEvent = viewModel::handleLanEvent,
             onDismiss = { showLanDialog = false }
         )
     }

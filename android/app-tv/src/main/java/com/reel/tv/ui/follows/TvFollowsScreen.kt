@@ -67,7 +67,7 @@ fun TvFollowsScreen(
 
     LaunchedEffect(enterContentTick) {
         if (enterContentTick > 0) {
-            repeat(5) {
+            repeat(8) {
                 delay(45L)
                 if (runCatching { firstItemFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
             }

@@ -37,7 +37,8 @@ import java.net.NetworkInterface
 import java.util.concurrent.TimeUnit
 
 data class VodPlaybackOptions(
-    val prefetchEnabled: Boolean = true
+    val prefetchEnabled: Boolean = true,
+    val adFilterEnabled: Boolean = true
 )
 
 class ReelPlayerController(
@@ -57,23 +58,43 @@ class ReelPlayerController(
     private var warmLiveAudioOptions: PlayerAudioOptions? = null
     private var liveListener: Player.Listener? = null
     @Volatile private var liveRequestHeaders: Map<String, String> = emptyMap()
+    private var isWarmVodPlayer: Boolean = false
+    private var warmVodAudioOptions: PlayerAudioOptions? = null
+    private var warmVodOptions: VodPlaybackOptions? = null
+    private var vodListener: Player.Listener? = null
+    @Volatile private var vodRequestHeaders: Map<String, String> = emptyMap()
+    @Volatile private var vodAdsFilteredCallback: ((Int, Int) -> Unit)? = null
     private val hardwareProfile: TvHardwareProfile by lazy { TvHardwareProfile.detect(context) }
+
+    // IPv4-first DNS (skips dead IPv6 lookups on IPv4-only boxes/routers) shared by Live and VOD
+    private val fastDns: Dns by lazy {
+        val hasGlobalIpv6 = detectGlobalIpv6()
+        object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                val all = Dns.SYSTEM.lookup(hostname)
+                if (hasGlobalIpv6) return all
+                val ipv4 = all.filterIsInstance<Inet4Address>()
+                return if (ipv4.isNotEmpty()) ipv4 else all
+            }
+        }
+    }
 
     // Dedicated live-TV OkHttp client: shares ConnectionPool with okHttpClient, skips dead IPv6 DNS on IPv4-only boxes,
     // and uses a snappy 5s connect timeout so dead relays fail fast.
     private val fastLiveHttpClient: OkHttpClient by lazy {
-        val hasGlobalIpv6 = detectGlobalIpv6()
         okHttpClient.newBuilder()
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
-            .dns(object : Dns {
-                override fun lookup(hostname: String): List<InetAddress> {
-                    val all = Dns.SYSTEM.lookup(hostname)
-                    if (hasGlobalIpv6) return all
-                    val ipv4 = all.filterIsInstance<Inet4Address>()
-                    return if (ipv4.isNotEmpty()) ipv4 else all
-                }
-            })
+            .dns(fastDns)
+            .build()
+    }
+
+    // Dedicated VOD OkHttp client: shares ConnectionPool with okHttpClient, IPv4-first DNS, fast 6s connect timeout.
+    private val fastVodHttpClient: OkHttpClient by lazy {
+        okHttpClient.newBuilder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .dns(fastDns)
             .build()
     }
 
@@ -120,50 +141,62 @@ class ReelPlayerController(
     val exoPlayer: ExoPlayer
         get() = _exoPlayer ?: createPlayer(emptyMap(), null).also { _exoPlayer = it }
 
+    private fun createVodPrefetcher(headers: Map<String, String>, audioOptions: PlayerAudioOptions?): HlsSegmentPrefetcher? {
+        if (!activeVodOptions.prefetchEnabled) return null
+        val profile = hardwareProfile
+        val (cacheBytes, concurrency, ahead) = when {
+            audioOptions == null && profile.totalRamMb >= 3000 -> Triple(24 * 1024 * 1024, 3, 4)
+            audioOptions == null -> Triple(12 * 1024 * 1024, 2, 3)
+            profile.tier == TvDeviceTier.HIGH_END_BLURAY -> Triple(20 * 1024 * 1024, 3, 4)
+            profile.tier == TvDeviceTier.STANDARD_TV -> Triple(12 * 1024 * 1024, 3, 3)
+            else -> Triple(6 * 1024 * 1024, 2, 2)
+        }
+        return HlsSegmentPrefetcher(
+            okHttpClient = fastVodHttpClient,
+            headers = headers,
+            maxCacheBytes = cacheBytes,
+            concurrency = concurrency,
+            prefetchAhead = ahead
+        )
+    }
+
     @OptIn(UnstableApi::class)
     private fun createPlayer(
         headers: Map<String, String>,
         audioOptions: PlayerAudioOptions?
     ): ExoPlayer {
-        val uaEntry = headers.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
-        val otherHeaders = headers.filterKeys { !it.equals("User-Agent", ignoreCase = true) }
-        val upstreamFactory = OkHttpDataSource.Factory(okHttpClient)
-            .apply {
-                uaEntry?.value?.takeIf(String::isNotBlank)?.let { setUserAgent(it) }
-                if (otherHeaders.isNotEmpty()) setDefaultRequestProperties(otherHeaders)
+        vodRequestHeaders = headers
+        val dynamicCallFactory = Call.Factory { req ->
+            val h = vodRequestHeaders
+            val rb = req.newBuilder()
+            h.forEach { (k, v) ->
+                if (k.isNotBlank() && v.isNotBlank()) rb.header(k, v)
             }
+            fastVodHttpClient.newCall(rb.build())
+        }
+        val upstreamFactory = OkHttpDataSource.Factory(dynamicCallFactory)
         val profile = hardwareProfile
         closeActivePrefetcher()
-        val dataSourceFactory = if (activeVodOptions.prefetchEnabled) {
-            val (cacheBytes, concurrency, ahead) = when {
-                audioOptions == null && profile.totalRamMb >= 3000 -> Triple(24 * 1024 * 1024, 3, 4)
-                audioOptions == null -> Triple(12 * 1024 * 1024, 2, 3)
-                profile.tier == TvDeviceTier.HIGH_END_BLURAY -> Triple(20 * 1024 * 1024, 3, 4)
-                profile.tier == TvDeviceTier.STANDARD_TV -> Triple(12 * 1024 * 1024, 3, 3)
-                else -> Triple(6 * 1024 * 1024, 2, 2)
+        activePrefetcher = createVodPrefetcher(headers, audioOptions)
+        val dataSourceFactory = HlsPrefetchDataSource.Factory(
+            upstreamFactory = upstreamFactory,
+            prefetcherProvider = { activePrefetcher },
+            adFilterEnabledProvider = { activeVodOptions.adFilterEnabled },
+            onAdsFilteredProvider = {
+                val cb = vodAdsFilteredCallback
+                if (cb != null) { blocks, secs -> mainHandler.post { cb(blocks, secs) } } else null
             }
-            val prefetcher = HlsSegmentPrefetcher(
-                okHttpClient = okHttpClient,
-                headers = headers,
-                maxCacheBytes = cacheBytes,
-                concurrency = concurrency,
-                prefetchAhead = ahead
-            )
-            activePrefetcher = prefetcher
-            HlsPrefetchDataSource.Factory(upstreamFactory, prefetcher)
-        } else {
-            upstreamFactory
-        }
+        )
 
-        // Phone / Pad VOD path (audioOptions == null): RAM-tiered ahead buffer to absorb peak-hour jitter
+        // Phone / Pad VOD path (audioOptions == null): fast 650ms start + RAM-tiered 90-150s ahead buffer
         if (audioOptions == null) {
             val isHighRamMobile = profile.totalRamMb >= 3000
             val phoneLoadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
                     /* minBufferMs = */ if (isHighRamMobile) 30_000 else 20_000,
                     /* maxBufferMs = */ if (isHighRamMobile) 150_000 else 90_000,
-                    /* bufferForPlaybackMs = */ 1_500,
-                    /* bufferForPlaybackAfterRebufferMs = */ 3_000
+                    /* bufferForPlaybackMs = */ 650,
+                    /* bufferForPlaybackAfterRebufferMs = */ 2_000
                 )
                 .setBackBuffer(if (isHighRamMobile) 15_000 else 10_000, /* retainBackBufferFromKeyframe = */ false)
                 .setTargetBufferBytes(if (isHighRamMobile) 64 * 1024 * 1024 else 32 * 1024 * 1024)
@@ -184,8 +217,8 @@ class ReelPlayerController(
             .setBufferDurationsMs(
                 /* minBufferMs = */ profile.vodMinBufferMs,
                 /* maxBufferMs = */ profile.vodMaxBufferMs,
-                /* bufferForPlaybackMs = */ 1_500,
-                /* bufferForPlaybackAfterRebufferMs = */ 3_000
+                /* bufferForPlaybackMs = */ 650,
+                /* bufferForPlaybackAfterRebufferMs = */ 2_000
             )
             .setBackBuffer(backBufferMs, /* retainBackBufferFromKeyframe = */ false)
             .setTargetBufferBytes(profile.vodTargetBufferBytes)
@@ -322,6 +355,11 @@ class ReelPlayerController(
     ): ExoPlayer {
         stopRebufferWatcher()
         closeActivePrefetcher()
+        vodListener = null
+        isWarmVodPlayer = false
+        warmVodAudioOptions = null
+        warmVodOptions = null
+        vodAdsFilteredCallback = null
         val audioOptions = activeAudioOptions
         liveRequestHeaders = request.headers
 
@@ -397,22 +435,53 @@ class ReelPlayerController(
         startPositionMs: Long = 0L,
         onReady: ((firstFrameMs: Long) -> Unit)? = null,
         onError: ((PlaybackException) -> Unit)? = null,
-        onSevereRebuffer: ((reason: String) -> Unit)? = null
+        onSevereRebuffer: ((reason: String) -> Unit)? = null,
+        onAdsFiltered: ((removedBlocks: Int, removedSeconds: Int) -> Unit)? = null
     ): ExoPlayer {
         val audioOptions = activeAudioOptions
+        val vodOptions = activeVodOptions
         stopRebufferWatcher()
         releaseLoudnessEnhancer()
         liveListener = null
         isWarmLivePlayer = false
         warmLiveAudioOptions = null
-        _exoPlayer?.release()
-        val player = createPlayer(request.headers, audioOptions)
-        _exoPlayer = player
+        vodAdsFilteredCallback = onAdsFiltered
+        vodRequestHeaders = request.headers
+
+        val canReuse = isWarmVodPlayer &&
+            _exoPlayer != null &&
+            warmVodAudioOptions == audioOptions &&
+            warmVodOptions == vodOptions
+        val player = if (canReuse) {
+            closeActivePrefetcher()
+            activePrefetcher = createVodPrefetcher(request.headers, audioOptions)
+            _exoPlayer!!.also { existing ->
+                vodListener?.let { existing.removeListener(it) }
+                vodListener = null
+                existing.stop()
+                existing.clearMediaItems()
+                existing.trackSelectionParameters = existing.trackSelectionParameters
+                    .buildUpon()
+                    .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .build()
+                existing.volume = 1f
+            }
+        } else {
+            _exoPlayer?.release()
+            createPlayer(request.headers, audioOptions).also {
+                _exoPlayer = it
+                isWarmVodPlayer = true
+                warmVodAudioOptions = audioOptions
+                warmVodOptions = vodOptions
+            }
+        }
         var retriedAsHls = false
         var reportedReady = false
         val startMs = android.os.SystemClock.elapsedRealtime()
 
-        player.addListener(object : Player.Listener {
+        val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 val now = android.os.SystemClock.elapsedRealtime()
                 when (playbackState) {
@@ -463,7 +532,9 @@ class ReelPlayerController(
                 }
                 onError?.invoke(error)
             }
-        })
+        }
+        vodListener = listener
+        player.addListener(listener)
 
         if (onSevereRebuffer != null) {
             val watcher = object : Runnable {

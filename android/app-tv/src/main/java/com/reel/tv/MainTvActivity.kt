@@ -566,8 +566,23 @@ private fun TvAppRoot(
             detailMediaId?.let { id ->
                 TvDetailScreen(
                     mediaId = id,
-                    onPlayEpisode = { mediaId, routeIdx, epIdx ->
-                        context.startActivity(TvVodPlayerActivity.createIntent(context, mediaId, routeIdx, epIdx))
+                    onPlayEpisode = { p ->
+                        context.startActivity(
+                            TvVodPlayerActivity.createIntent(
+                                context = context,
+                                mediaId = p.mediaId,
+                                routeIndex = p.routeIndex,
+                                episodeIndex = p.episodeIndex,
+                                title = p.title,
+                                siteKey = p.siteKey,
+                                siteName = p.siteName,
+                                routeFlag = p.routeFlag,
+                                vodId = p.vodId,
+                                rawPlayUrl = p.rawPlayUrl,
+                                episodeName = p.episodeName,
+                                startPositionMs = p.startPositionMs
+                            )
+                        )
                     },
                     onBack = ::closeDetail
                 )

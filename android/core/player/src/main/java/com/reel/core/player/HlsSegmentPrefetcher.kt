@@ -102,9 +102,18 @@ class HlsSegmentPrefetcher(
             priority = Thread.NORM_PRIORITY - 1
         }
     }
+    private val delayedPrefetchExecutor = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "Lamplit-HlsPrefetchDelay").apply {
+            isDaemon = true
+            priority = Thread.NORM_PRIORITY - 1
+        }
+    }
+    private val firstFramePrefetchScheduled = AtomicBoolean(false)
 
     val isCircuitTripped: Boolean
         get() = circuitTripped.get()
+
+    fun isKnownSegment(url: String): Boolean = segmentIndexMap.containsKey(url)
 
     fun onMediaPlaylistLoaded(playlistUrl: String, playlistBody: String) {
         if (closed.get() || circuitTripped.get() || maxCacheBytes <= 0) return
@@ -113,7 +122,9 @@ class HlsSegmentPrefetcher(
         segmentUrls = segments
         segmentIndexMap.clear()
         segments.forEachIndexed { idx, url -> segmentIndexMap[url] = idx }
-        scheduleAheadFrom(0)
+        firstFramePrefetchScheduled.set(false)
+        // Intentionally do NOT call scheduleAheadFrom(0) here so ExoPlayer gets 100% exclusive bandwidth
+        // for segment 0 (fastest first frame). Prefetch starts cleanly after segment 0 is requested.
     }
 
     /**
@@ -124,7 +135,20 @@ class HlsSegmentPrefetcher(
         if (closed.get()) return null
         val idx = segmentIndexMap[url]
         if (idx != null && !circuitTripped.get()) {
-            scheduleAheadFrom(idx + 1)
+            if (idx == 0) {
+                // Give segment 0 a brief 250ms head start before warming segments 1..N
+                if (firstFramePrefetchScheduled.compareAndSet(false, true)) {
+                    runCatching {
+                        delayedPrefetchExecutor.schedule({
+                            if (!closed.get() && !circuitTripped.get()) {
+                                scheduleAheadFrom(1)
+                            }
+                        }, 250L, TimeUnit.MILLISECONDS)
+                    }
+                }
+            } else {
+                scheduleAheadFrom(idx + 1)
+            }
         }
 
         // 1. Immediate cache hit
@@ -271,19 +295,22 @@ class HlsSegmentPrefetcher(
             cache.clear()
             cachedBytes = 0
         }
+        runCatching { delayedPrefetchExecutor.shutdownNow() }
         runCatching { executor.shutdownNow() }
     }
 }
 
 /**
- * ExoPlayer [DataSource] wrapper that transparently serves prefetched HLS segments from memory
- * and snoops `.m3u8` playlists to drive [HlsSegmentPrefetcher].
+ * ExoPlayer [DataSource] wrapper that transparently runs [HlsAdFilter] on `.m3u8` playlists
+ * (both extension-based and Content-Type-based) and serves prefetched HLS segments from memory.
  * Falls back cleanly to [upstream] for non-HTTP streams, range requests, or cache misses.
  */
 @OptIn(UnstableApi::class)
 class HlsPrefetchDataSource(
     private val upstream: DataSource,
-    private val prefetcher: HlsSegmentPrefetcher
+    private val prefetcherProvider: () -> HlsSegmentPrefetcher?,
+    private val adFilterEnabledProvider: () -> Boolean = { true },
+    private val onAdsFilteredProvider: () -> ((removedBlocks: Int, removedSeconds: Int) -> Unit)? = { null }
 ) : DataSource {
 
     private var memoryBytes: ByteArray? = null
@@ -312,42 +339,82 @@ class HlsPrefetchDataSource(
             return upstream.open(dataSpec)
         }
 
-        // 1. Intercept media playlists (.m3u8) to kick off background prefetch without extra HTTP requests
+        val prefetcher = prefetcherProvider()
+
+        // 1. Intercept known media playlists (.m3u8 URLs) for Ad Filtering + background prefetch
         if (HlsPlaylistParser.looksLikePlaylistUrl(url)) {
             val bytes = readUpstreamFully(dataSpec, maxBytes = 2 * 1024 * 1024)
             if (bytes != null) {
-                val finalUrl = (upstream.uri ?: dataSpec.uri).toString()
-                val text = String(bytes, StandardCharsets.UTF_8)
-                prefetcher.onMediaPlaylistLoaded(finalUrl, text)
-                activeUri = upstream.uri ?: dataSpec.uri
-                memoryBytes = bytes
-                memoryPos = 0
-                memoryRemaining = bytes.size
-                return bytes.size.toLong()
+                return servePlaylistBytes((upstream.uri ?: dataSpec.uri), bytes, prefetcher)
             }
-            // Fallback to normal upstream streaming if playlist was unusually huge
             usingUpstream = true
             return upstream.open(dataSpec)
         }
 
-        // 2. Serve segment from memory cache or join in-flight prefetch
-        val cached = prefetcher.takeOrAwaitSegment(url)
-        if (cached != null) {
-            memoryBytes = cached
-            memoryPos = 0
-            memoryRemaining = cached.size
-            return cached.size.toLong()
+        // 2. Serve known/cached segment from memory cache or join in-flight prefetch
+        if (prefetcher != null) {
+            val cached = prefetcher.takeOrAwaitSegment(url)
+            if (cached != null) {
+                memoryBytes = cached
+                memoryPos = 0
+                memoryRemaining = cached.size
+                return cached.size.toLong()
+            }
         }
 
-        // 3. Cache miss -> normal upstream fetch
+        // 3. Normal upstream open — and if an extensionless URL returns an HLS Content-Type,
+        //    still run HlsAdFilter + prefetch on the already-open stream (ZERO extra HTTP requests!)
+        val len = upstream.open(dataSpec)
+        val isKnownBinary = KNOWN_BINARY_EXT_REGEX.containsMatchIn(url.substringBefore('?'))
+        if (!isKnownBinary && prefetcher?.isKnownSegment(url) != true && isHlsContentType(upstream.responseHeaders)) {
+            val bytes = readOpenedUpstreamFully(len, maxBytes = 2 * 1024 * 1024)
+            if (bytes != null) {
+                return servePlaylistBytes((upstream.uri ?: dataSpec.uri), bytes, prefetcher)
+            }
+            // Stream exceeded 2MB (unexpected); reopen cleanly
+            usingUpstream = true
+            return upstream.open(dataSpec)
+        }
         usingUpstream = true
-        return upstream.open(dataSpec)
+        return len
     }
 
-    private fun readUpstreamFully(dataSpec: DataSpec, maxBytes: Int): ByteArray? {
+    private fun servePlaylistBytes(
+        finalUri: Uri,
+        rawBytes: ByteArray,
+        prefetcher: HlsSegmentPrefetcher?
+    ): Long {
+        val finalUrl = finalUri.toString()
+        val rawText = String(rawBytes, StandardCharsets.UTF_8)
+        var effectiveText = rawText
+        var effectiveBytes = rawBytes
+        if (adFilterEnabledProvider() && rawText.contains("#EXTM3U")) {
+            val filtered = HlsAdFilter.filter(finalUrl, rawText)
+            if (filtered.removedBlocks > 0) {
+                effectiveText = filtered.playlistBody
+                effectiveBytes = effectiveText.toByteArray(StandardCharsets.UTF_8)
+                onAdsFilteredProvider()?.invoke(filtered.removedBlocks, filtered.removedSeconds.toInt())
+            }
+        }
+        prefetcher?.onMediaPlaylistLoaded(finalUrl, effectiveText)
+        activeUri = finalUri
+        memoryBytes = effectiveBytes
+        memoryPos = 0
+        memoryRemaining = effectiveBytes.size
+        return effectiveBytes.size.toLong()
+    }
+
+    private fun isHlsContentType(headers: Map<String, List<String>>): Boolean {
+        val values = headers.entries.firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }?.value ?: return false
+        return values.any { ct ->
+            val lower = ct.lowercase()
+            lower.contains("mpegurl") || lower.contains("m3u8")
+        }
+    }
+
+    private fun readOpenedUpstreamFully(declaredLen: Long, maxBytes: Int): ByteArray? {
         try {
-            val len = upstream.open(dataSpec)
-            if (len > maxBytes) {
+            if (declaredLen > maxBytes) {
                 upstream.close()
                 return null
             }
@@ -372,6 +439,11 @@ class HlsPrefetchDataSource(
             runCatching { upstream.close() }
             throw e
         }
+    }
+
+    private fun readUpstreamFully(dataSpec: DataSpec, maxBytes: Int): ByteArray? {
+        val len = upstream.open(dataSpec)
+        return readOpenedUpstreamFully(len, maxBytes)
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
@@ -404,9 +476,20 @@ class HlsPrefetchDataSource(
 
     class Factory(
         private val upstreamFactory: DataSource.Factory,
-        private val prefetcher: HlsSegmentPrefetcher
+        private val prefetcherProvider: () -> HlsSegmentPrefetcher?,
+        private val adFilterEnabledProvider: () -> Boolean = { true },
+        private val onAdsFilteredProvider: () -> ((removedBlocks: Int, removedSeconds: Int) -> Unit)? = { null }
     ) : DataSource.Factory {
         override fun createDataSource(): DataSource =
-            HlsPrefetchDataSource(upstreamFactory.createDataSource(), prefetcher)
+            HlsPrefetchDataSource(
+                upstream = upstreamFactory.createDataSource(),
+                prefetcherProvider = prefetcherProvider,
+                adFilterEnabledProvider = adFilterEnabledProvider,
+                onAdsFilteredProvider = onAdsFilteredProvider
+            )
+    }
+
+    companion object {
+        private val KNOWN_BINARY_EXT_REGEX = Regex("""(?i)\.(ts|mp4|mkv|m4s|m4a|aac|mp3|webm|flv|jpg|jpeg|png|webp|key)$""")
     }
 }

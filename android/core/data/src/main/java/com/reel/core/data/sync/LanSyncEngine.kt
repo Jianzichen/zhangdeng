@@ -110,6 +110,14 @@ class LanSyncEngine @Inject constructor(
         _pendingRemoteSearch.value = null
     }
 
+    fun enqueueRemoteSearch(query: String) {
+        val clean = query.trim()
+        if (clean.isBlank()) return
+        val cmd = RemoteSearchCommand(query = clean)
+        _pendingRemoteSearch.value = cmd
+        _incomingRemoteSearch.tryEmit(cmd)
+    }
+
     private val _incomingInvite = MutableSharedFlow<FamilyInviteRequest>(extraBufferCapacity = 4)
     val incomingInvite: SharedFlow<FamilyInviteRequest> = _incomingInvite.asSharedFlow()
 

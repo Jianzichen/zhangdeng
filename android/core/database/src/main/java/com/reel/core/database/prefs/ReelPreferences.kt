@@ -53,6 +53,8 @@ class ReelPreferences @Inject constructor(
         val SYNC_KNOWN_FAMILY_PEERS = stringPreferencesKey("lan_sync_known_family_peers")
         val UPDATE_MIRRORS_JSON = stringPreferencesKey("update_remote_mirrors_v1")
         val VOD_PREFETCH_ENABLED = booleanPreferencesKey("vod_hls_prefetch_enabled")
+        val HLS_AD_FILTER_ENABLED = booleanPreferencesKey("vod_hls_ad_filter_enabled")
+        val AD_SITE_PENALTIES = stringPreferencesKey("ad_site_penalties_v1")
         val TV_ELDER_MODE_ENABLED = booleanPreferencesKey("tv_elder_mode_enabled")
         val SUBTITLE_FONT_SIZE_SP = androidx.datastore.preferences.core.floatPreferencesKey("subtitle_font_size_sp")
         val SUBTITLE_BOTTOM_PADDING_DP = androidx.datastore.preferences.core.floatPreferencesKey("subtitle_bottom_padding_dp")
@@ -386,6 +388,54 @@ class ReelPreferences @Inject constructor(
 
     suspend fun setVodPrefetchEnabled(enabled: Boolean) {
         context.reelDataStore.edit { it[Keys.VOD_PREFETCH_ENABLED] = enabled }
+    }
+
+    val hlsAdFilterEnabled: Flow<Boolean> = context.reelDataStore.data.map {
+        it[Keys.HLS_AD_FILTER_ENABLED] ?: true
+    }
+
+    suspend fun setHlsAdFilterEnabled(enabled: Boolean) {
+        context.reelDataStore.edit { it[Keys.HLS_AD_FILTER_ENABLED] = enabled }
+    }
+
+    val adSitePenalties: Flow<Map<String, Int>> = context.reelDataStore.data.map { prefs ->
+        decodeAdSitePenalties(prefs[Keys.AD_SITE_PENALTIES].orEmpty())
+    }
+
+    suspend fun getAdSitePenalties(): Map<String, Int> =
+        decodeAdSitePenalties(context.reelDataStore.data.first()[Keys.AD_SITE_PENALTIES].orEmpty())
+
+    suspend fun recordAdSitePenalty(siteKey: String, delta: Int, minFloor: Int = 1) {
+        val clean = siteKey.trim().replace("=", "").replace(";", "")
+        if (clean.isBlank()) return
+        context.reelDataStore.edit { prefs ->
+            val map = decodeAdSitePenalties(prefs[Keys.AD_SITE_PENALTIES].orEmpty()).toMutableMap()
+            val cur = map[clean] ?: 0
+            val next = maxOf(cur + delta, minFloor).coerceIn(1, 20)
+            map.remove(clean)
+            map[clean] = next
+            val trimmed = if (map.size > 200) {
+                map.entries.toList().takeLast(200).associate { it.key to it.value }
+            } else map
+            prefs[Keys.AD_SITE_PENALTIES] = trimmed.entries.joinToString(";") { "${it.key}=${it.value}" }
+        }
+    }
+
+    suspend fun clearAdSitePenalties() {
+        context.reelDataStore.edit { it.remove(Keys.AD_SITE_PENALTIES) }
+    }
+
+    private fun decodeAdSitePenalties(raw: String): Map<String, Int> {
+        if (raw.isBlank()) return emptyMap()
+        val out = LinkedHashMap<String, Int>()
+        for (entry in raw.split(";")) {
+            val idx = entry.indexOf('=')
+            if (idx <= 0) continue
+            val k = entry.substring(0, idx).trim()
+            val v = entry.substring(idx + 1).trim().toIntOrNull() ?: continue
+            if (k.isNotBlank() && v > 0) out[k] = v.coerceAtMost(20)
+        }
+        return out
     }
 
     suspend fun getLanSyncKnownPeersJson(): String = context.reelDataStore.data.first()[Keys.SYNC_KNOWN_FAMILY_PEERS].orEmpty()

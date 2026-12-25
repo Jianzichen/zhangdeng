@@ -245,6 +245,9 @@ class PlayerActivity : ComponentActivity() {
                     onPlaybackFailed = { sk, reason ->
                         if (mediaId.isNotBlank()) feedbackRecorder.onPlaybackFailed(mediaId, sk, reason)
                     },
+                    onObserveAdPenalizedSites = { repository.observeAdPenalizedSiteKeys() },
+                    onAutoHlsAdHit = { sk -> repository.recordAutoHlsAdHit(sk) },
+                    onMarkSiteHardAd = { sk -> repository.markSiteHasHardAd(sk) },
                     onBack = { finish() },
                     onEnterPip = { enterPip() },
                     onSaveProgress = { pos, dur, epIdx, epNm, rFlag, rawUrl, sKey, sName, sVodId ->
@@ -438,6 +441,9 @@ private fun PlayerScreen(
     onToggleOrientation: () -> Unit,
     onPlaybackSucceeded: suspend (siteKey: String, firstFrameMs: Long) -> Unit,
     onPlaybackFailed: suspend (siteKey: String, reason: String) -> Unit,
+    onObserveAdPenalizedSites: () -> kotlinx.coroutines.flow.Flow<Set<String>>,
+    onAutoHlsAdHit: suspend (siteKey: String) -> Unit,
+    onMarkSiteHardAd: suspend (siteKey: String) -> Unit,
     onBack: () -> Unit,
     onEnterPip: () -> Unit,
     onSaveProgress: suspend (Long, Long, Int, String, String, String, String, String, String) -> Unit
@@ -446,6 +452,8 @@ private fun PlayerScreen(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val refreshedSitesThisSession = remember { mutableStateListOf<String>() }
+    val adPenalizedSites by remember(onObserveAdPenalizedSites) { onObserveAdPenalizedSites() }
+        .collectAsState(initial = emptySet())
     val preferMandarinAudio = remember(title) {
         title.contains("普通话") || title.contains("国语") || title.contains("中配") || title.contains("中文配音")
     }
@@ -711,6 +719,68 @@ private fun PlayerScreen(
         }
     }
 
+    fun switchToCleanRouteFromAd() {
+        val curRoute = currentRoutes.getOrNull(activeRouteIdx)
+        val curSiteKey = curRoute?.siteKey ?: activeSiteKey
+        val curSiteName = curRoute?.siteName?.ifBlank { "当前源" } ?: "当前源"
+        val bannedKeys = adPenalizedSites + curSiteKey
+        if (activeRouteIdx !in failedIndices) failedIndices.add(activeRouteIdx)
+        drawerMode = null
+        scope.launch {
+            if (curSiteKey.isNotBlank()) {
+                kotlinx.coroutines.withContext(Dispatchers.IO) { runCatching { onMarkSiteHardAd(curSiteKey) } }
+            }
+            val directCandidateIdx = currentRoutes.indexOfFirst { r ->
+                r.siteKey !in bannedKeys &&
+                    r.routeType == com.reel.core.model.RouteType.DIRECT &&
+                    r.episodes.isNotEmpty()
+            }
+            if (directCandidateIdx >= 0) {
+                val target = currentRoutes[directCandidateIdx]
+                val targetEpIdx = com.reel.core.model.EpisodeMatcher.resolveResumeIndex(
+                    target.episodes, activeEpName, activeEpIndex
+                ).coerceAtLeast(0)
+                val targetEp = target.episodes[targetEpIdx]
+                saveProgressNow()
+                activeRouteIdx = directCandidateIdx
+                activeSiteKey = target.siteKey
+                activeFlag = target.flag
+                activeEpIndex = targetEpIdx
+                activeEpName = targetEp.name
+                activeUrl = targetEp.playUrl
+                Toast.makeText(context, "已降权「$curSiteName」，已切至干净源「${target.siteName}」", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            Toast.makeText(context, "已降权「$curSiteName」，正在搜索其他干净线路…", Toast.LENGTH_SHORT).show()
+            val expanded = runCatching { onSearchMoreRoutes(currentRoutes) }.getOrDefault(currentRoutes)
+            val existingKeys = currentRoutes.map { "${it.siteKey}|${it.flag}|${it.vodId}" }.toSet()
+            val newClean = expanded.firstOrNull { r ->
+                "${r.siteKey}|${r.flag}|${r.vodId}" !in existingKeys &&
+                    r.siteKey !in bannedKeys &&
+                    r.routeType == com.reel.core.model.RouteType.DIRECT &&
+                    r.episodes.isNotEmpty()
+            }
+            if (newClean != null) {
+                val newIdx = currentRoutes.size
+                currentRoutes = currentRoutes + newClean
+                val targetEpIdx = com.reel.core.model.EpisodeMatcher.resolveResumeIndex(
+                    newClean.episodes, activeEpName, activeEpIndex
+                ).coerceAtLeast(0)
+                val targetEp = newClean.episodes[targetEpIdx]
+                saveProgressNow()
+                activeRouteIdx = newIdx
+                activeSiteKey = newClean.siteKey
+                activeFlag = newClean.flag
+                activeEpIndex = targetEpIdx
+                activeEpName = targetEp.name
+                activeUrl = targetEp.playUrl
+                Toast.makeText(context, "已自动切至干净源「${newClean.siteName}」", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "已降低「$curSiteName」优先级，暂未找到其他干净线路", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
     val skipPolicy = remember { SkipIntroOutroPolicy(introSeconds = 0) }
     var playerInstance by remember { mutableStateOf(controller.exoPlayer) }
@@ -726,6 +796,8 @@ private fun PlayerScreen(
         nextEpCountdownSec = -1
         introSkipDisabledForThisEp = false
         introSkippedUndoVisible = false
+        errorMsg = null
+        isPlaying = true
         activeEpIndex = nextIdx
         activeEpName = nextEp.name
         positionMs = 0L
@@ -834,7 +906,12 @@ private fun PlayerScreen(
         val candidateIndices = currentRoutes.indices.filter { idx ->
             idx !in failedIndices && currentRoutes[idx].routeType != com.reel.core.model.RouteType.CLOUD_DRIVE
         }
-        val nextIdx = candidateIndices.firstOrNull { !RouteCooldownRegistry.isCooledDown(currentRoutes[it].siteKey) }
+        val nextIdx = candidateIndices.firstOrNull {
+            val sk = currentRoutes[it].siteKey
+            sk !in adPenalizedSites && !RouteCooldownRegistry.isCooledDown(sk)
+        }
+            ?: candidateIndices.firstOrNull { currentRoutes[it].siteKey !in adPenalizedSites }
+            ?: candidateIndices.firstOrNull { !RouteCooldownRegistry.isCooledDown(currentRoutes[it].siteKey) }
             ?: candidateIndices.firstOrNull()
         if (nextIdx != null) {
             val nextRoute = currentRoutes[nextIdx]
@@ -967,7 +1044,13 @@ private fun PlayerScreen(
             val req = HeaderExtractor.extract(targetUrl, routeHeaders)
             val siteAtLaunch = activeSiteKey
             val prefetchEnabled = runCatching { prefs.vodPrefetchEnabled.first() }.getOrDefault(true)
-            controller.configureVodOptions(VodPlaybackOptions(prefetchEnabled = prefetchEnabled))
+            val adFilterEnabled = runCatching { prefs.hlsAdFilterEnabled.first() }.getOrDefault(true)
+            controller.configureVodOptions(
+                VodPlaybackOptions(
+                    prefetchEnabled = prefetchEnabled,
+                    adFilterEnabled = adFilterEnabled
+                )
+            )
             val launchResumePos = positionMs.takeIf { it > 3_000L } ?: if (activeUrl == initialUrl) startPositionMs else 0L
             playerInstance = controller.play(
                 request = req,
@@ -997,6 +1080,12 @@ private fun PlayerScreen(
                     if (isPlaying && cellularPromptMode == null && !isLiveStream) {
                         handleFailureAndAutoSwitch(reason, "当前线路卡顿严重，请切换其他线路", isRebuffer = true)
                     }
+                },
+                onAdsFiltered = { blocks, secs ->
+                    if (siteAtLaunch.isNotBlank()) {
+                        scope.launch(Dispatchers.IO) { runCatching { onAutoHlsAdHit(siteAtLaunch) } }
+                    }
+                    Toast.makeText(context, "已自动跳过 ${blocks} 段片源插播广告（省时 ${secs}s）", Toast.LENGTH_SHORT).show()
                 }
             )
             // Listener is registered once in DisposableEffect(playerInstance) above (fixes duplicate STATE_ENDED jumps!)
@@ -1290,35 +1379,6 @@ private fun PlayerScreen(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 22.dp, vertical = 10.dp)
                 )
-            }
-        }
-
-        // Next episode 15s countdown pill
-        AnimatedVisibility(
-            visible = nextEpCountdownSec > 0 && !isLocked && drawerMode == null,
-            enter = fadeIn(tween(180)),
-            exit = fadeOut(tween(140)),
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 22.dp, bottom = 92.dp)
-        ) {
-            Surface(color = ReelColors.Ink2.copy(alpha = 0.94f), shape = RoundedCornerShape(22.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text("${lastPositiveCountdownSec}s 后自动播放下一集", color = ReelColors.Paper, fontSize = 12.5.sp)
-                    TextButton(onClick = { nextEpDismissedForIdx = activeEpIndex; nextEpCountdownSec = -1 }) {
-                        Text("取消", color = ReelColors.Dim, fontSize = 12.sp)
-                    }
-                    Button(
-                        onClick = { advanceToNextEpisodeIdempotent("countdown_btn") },
-                        colors = ButtonDefaults.buttonColors(containerColor = ReelColors.Lamp, contentColor = ReelColors.LampInk),
-                        shape = RoundedCornerShape(16.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                    ) { Text("立即下集", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                }
             }
         }
 
@@ -1854,6 +1914,35 @@ private fun PlayerScreen(
             }
         }
 
+        // Next episode 15s countdown pill (placed ABOVE controls overlay so tap ALWAYS hits "立即下集"!)
+        AnimatedVisibility(
+            visible = nextEpCountdownSec > 0 && !isLocked && drawerMode == null,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(140)),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 22.dp, bottom = 96.dp)
+        ) {
+            Surface(color = ReelColors.Ink2.copy(alpha = 0.96f), shape = RoundedCornerShape(22.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("${lastPositiveCountdownSec}s 后自动播放下一集", color = ReelColors.Paper, fontSize = 12.5.sp)
+                    TextButton(onClick = { nextEpDismissedForIdx = activeEpIndex; nextEpCountdownSec = -1 }) {
+                        Text("取消", color = ReelColors.Dim, fontSize = 12.sp)
+                    }
+                    Button(
+                        onClick = { advanceToNextEpisodeIdempotent("countdown_btn") },
+                        colors = ButtonDefaults.buttonColors(containerColor = ReelColors.Lamp, contentColor = ReelColors.LampInk),
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    ) { Text("立即下集", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                }
+            }
+        }
+
         // Right-side Drawer for Routes or Episodes with smooth slide-in
         AnimatedVisibility(
             visible = drawerMode != null,
@@ -2052,6 +2141,19 @@ private fun PlayerScreen(
                         }
                     } else if (drawerMode == "tools") {
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            // Plan A: Pure source-level marquee/ad avoidance (zero screen masking)
+                            item {
+                                Text("画面有跑马灯或广告？", fontSize = 12.5.sp, color = ReelColors.Lamp, fontWeight = FontWeight.Medium)
+                                Spacer(Modifier.height(6.dp))
+                                OutlinedButton(
+                                    onClick = { switchToCleanRouteFromAd() },
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, ReelColors.Lamp.copy(alpha = 0.55f)),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("有广告 · 一键换干净源并降权", color = ReelColors.Lamp, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
                             // N1: Synced Skip Intro / Outro
                             item {
                                 Text("跳过片头 / 片尾（双端同步）", fontSize = 12.5.sp, color = ReelColors.Lamp, fontWeight = FontWeight.Medium)
@@ -2273,8 +2375,19 @@ private fun PlayerScreen(
                     } else {
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (drawerMode == "route") {
+                            item {
+                                OutlinedButton(
+                                    onClick = { switchToCleanRouteFromAd() },
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, ReelColors.Lamp.copy(alpha = 0.55f)),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
+                                ) {
+                                    Text("当前源有广告？一键换干净源", color = ReelColors.Lamp, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
                             itemsIndexed(currentRoutes) { idx, r ->
                                 val selected = idx == activeRouteIdx
+                                val isAdSite = r.siteKey in adPenalizedSites
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -2287,7 +2400,9 @@ private fun PlayerScreen(
                                             activeRouteIdx = idx
                                             activeSiteKey = r.siteKey
                                             activeFlag = r.flag
-                                            val targetIdx = activeEpIndex.coerceIn(0, (r.episodes.size - 1).coerceAtLeast(0))
+                                            val targetIdx = com.reel.core.model.EpisodeMatcher.resolveResumeIndex(
+                                                r.episodes, activeEpName, activeEpIndex
+                                            ).coerceAtLeast(0)
                                             val ep = r.episodes.getOrNull(targetIdx) ?: r.episodes.firstOrNull()
                                             if (ep != null) {
                                                 activeEpIndex = targetIdx
@@ -2299,7 +2414,15 @@ private fun PlayerScreen(
                                         .padding(12.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Text(r.siteName, color = if (selected) ReelColors.Lamp else ReelColors.Dim, fontSize = 14.sp)
+                                    Text(
+                                        text = if (isAdSite) "${r.siteName} · 含广告" else r.siteName,
+                                        color = when {
+                                            selected -> ReelColors.Lamp
+                                            isAdSite -> ReelColors.Faint
+                                            else -> ReelColors.Dim
+                                        },
+                                        fontSize = 14.sp
+                                    )
                                     r.latencyMs?.let { Text("${it}ms", color = ReelColors.Faint, fontSize = 12.sp) }
                                 }
                             }

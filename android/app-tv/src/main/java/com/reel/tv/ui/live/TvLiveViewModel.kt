@@ -11,6 +11,9 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -42,6 +45,16 @@ class TvLiveViewModel @Inject constructor(
 
     init {
         reloadChannels()
+        // Reactively reload channels when a live source is pushed/switched/deleted via persistent LAN console
+        viewModelScope.launch {
+            combine(
+                repo.observeLiveSources(),
+                repo.observeActiveLiveSourceId()
+            ) { list, active -> list.map { it.id } to active }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { reloadChannels() }
+        }
     }
 
     fun reloadChannels() {

@@ -40,6 +40,8 @@ data class TvSettingsUiState(
     val audioPassthroughEnabled: Boolean = true,
     val voiceEnhanceEnabled: Boolean = false,
     val vodPrefetchEnabled: Boolean = true,
+    val hlsAdFilterEnabled: Boolean = true,
+    val adPenalizedSiteCount: Int = 0,
     val elderModeEnabled: Boolean = false,
     val nightModeEnabled: Boolean = false,
     val homeSections: List<HomeSectionPref> = TvHomeSectionPolicy.TV_DEFAULT_SECTIONS,
@@ -131,17 +133,19 @@ class TvSettingsViewModel @Inject constructor(
             combine(
                 prefs.voiceEnhanceEnabled,
                 prefs.vodPrefetchEnabled,
+                prefs.hlsAdFilterEnabled,
                 prefs.tvElderModeEnabled,
                 prefs.nightModeEnabled
-            ) { d, e, f, g -> listOf(d, e, f, g) }
+            ) { d, e, ad, f, g -> listOf(d, e, ad, f, g) }
         ) { (a, b, c), rest ->
-            listOf(a, b, c, rest[0], rest[1], rest[2], rest[3])
+            listOf(a, b, c, rest[0], rest[1], rest[2], rest[3], rest[4])
         },
         prefs.tvHomeSectionPrefs,
         combine(statusFlow, updateFlow, progressFlow, cacheSizeFlow, localBackupSummaryFlow) { s, u, p, c, b ->
             listOf(s, u, p, c, b)
-        }
-    ) { (vods, lives, activeLive), flags, sections, meta ->
+        },
+        prefs.adSitePenalties
+    ) { (vods, lives, activeLive), flags, sections, meta, adPenalties ->
         TvSettingsUiState(
             vodConfigs = vods,
             liveSources = lives,
@@ -151,8 +155,10 @@ class TvSettingsViewModel @Inject constructor(
             audioPassthroughEnabled = flags[2],
             voiceEnhanceEnabled = flags[3],
             vodPrefetchEnabled = flags[4],
-            elderModeEnabled = flags[5],
-            nightModeEnabled = flags[6],
+            hlsAdFilterEnabled = flags[5],
+            adPenalizedSiteCount = adPenalties.size,
+            elderModeEnabled = flags[6],
+            nightModeEnabled = flags[7],
             homeSections = TvHomeSectionPolicy.resolveSections(sections),
             deviceAudioSummary = audioSummary,
             deviceOsSummary = osSummary,
@@ -196,6 +202,17 @@ class TvSettingsViewModel @Inject constructor(
         val next = !uiState.value.vodPrefetchEnabled
         prefs.setVodPrefetchEnabled(next)
         statusFlow.value = if (next) "已开启多线程分片预取（晚高峰防卡顿，遇限流自动降级）" else "已关闭多线程分片预取"
+    }
+
+    fun toggleHlsAdFilter() = viewModelScope.launch {
+        val next = !uiState.value.hlsAdFilterEnabled
+        prefs.setHlsAdFilterEnabled(next)
+        statusFlow.value = if (next) "已开启智能过滤片源插播广告" else "已关闭智能过滤片源插播广告"
+    }
+
+    fun clearAdSitePenalties() = viewModelScope.launch {
+        repo.clearAdSitePenalties()
+        statusFlow.value = "已重置广告源降权名单"
     }
 
     fun toggleHomeSection(id: String) = viewModelScope.launch {

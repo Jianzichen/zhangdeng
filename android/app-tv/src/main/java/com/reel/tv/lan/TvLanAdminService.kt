@@ -3,6 +3,7 @@ package com.reel.tv.lan
 import android.content.Context
 import coil3.SingletonImageLoader
 import com.reel.core.data.MediaRepository
+import com.reel.core.data.sync.LanSyncEngine
 import com.reel.core.database.prefs.ReelPreferences
 import com.reel.core.player.TvHardwareProfile
 import com.reel.tv.BuildConfig
@@ -11,7 +12,14 @@ import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -28,10 +36,15 @@ import javax.inject.Singleton
  */
 interface TvLanAdminBridge {
     suspend fun getStateJson(): String
+    suspend fun importVodUrl(url: String): String
+    suspend fun importVodJson(name: String, json: String): String
     suspend fun activateVodConfig(id: String): String
     suspend fun deleteVodConfig(id: String): String
+    suspend fun importLiveUrl(name: String, url: String, epgUrl: String): String
+    suspend fun importLiveContent(name: String, content: String, epgUrl: String): String
     suspend fun selectLiveSource(id: String?): String
     suspend fun deleteLiveSource(id: String): String
+    suspend fun pushSearch(keyword: String): String
     suspend fun updateSetting(key: String, enabled: Boolean): String
     suspend fun clearCache(): String
 }
@@ -46,10 +59,86 @@ interface TvLanAdminEntryPoint {
 class TvLanAdminService @Inject constructor(
     @ApplicationContext private val appContext: Context,
     private val repo: MediaRepository,
-    private val prefs: ReelPreferences
+    private val prefs: ReelPreferences,
+    private val lanSyncEngine: LanSyncEngine
 ) : TvLanAdminBridge {
 
     private val hardwareSummary by lazy { TvHardwareProfile.detect(appContext).deviceSummary }
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val persistentServer by lazy { TvLanSyncServer(adminBridge = this) }
+    @Volatile private var activeServerUrl: String? = null
+    @Volatile private var collectorStarted = false
+
+    private val _lanStatusMessage = MutableStateFlow("")
+    val lanStatusMessage: StateFlow<String> = _lanStatusMessage.asStateFlow()
+
+    private val _importCompletedTick = MutableStateFlow(0)
+    val importCompletedTick: StateFlow<Int> = _importCompletedTick.asStateFlow()
+
+    /**
+     * Starts or reuses the persistent port-9978 LAN HTTP server so closing the QR dialog
+     * NEVER kills the phone web console mid-session.
+     */
+    @Synchronized
+    fun ensureServerStarted(): String? {
+        if (!collectorStarted) {
+            collectorStarted = true
+            serviceScope.launch {
+                persistentServer.events.collect { event -> handleLanEvent(event) }
+            }
+        }
+        val currentIp = TvLanSyncServer.findLanIpv4Address() ?: "127.0.0.1"
+        val existingUrl = activeServerUrl
+        if (existingUrl != null && persistentServer.boundPort > 0 && existingUrl.contains("//$currentIp:")) {
+            return existingUrl
+        }
+        val started = persistentServer.start(preferredPort = 9978)
+        activeServerUrl = started
+        return started
+    }
+
+    fun clearLanStatus() {
+        _lanStatusMessage.value = ""
+    }
+
+    private suspend fun handleLanEvent(event: LanPushEvent) {
+        runCatching {
+            when (event) {
+                is LanPushEvent.VodSourceUrl -> {
+                    _lanStatusMessage.value = "正在导入影视源..."
+                    repo.importConfigFromUrl(event.url)
+                    repo.launchHomeRefreshInBackground(BuildConfig.TMDB_API_KEY, forceRestart = true)
+                    _lanStatusMessage.value = "✓ 影视源导入成功，正在刷新首页"
+                    _importCompletedTick.value += 1
+                }
+                is LanPushEvent.VodSourceJson -> {
+                    _lanStatusMessage.value = "正在导入本地 JSON..."
+                    repo.importConfigFromJson(event.json, "lan://push", event.name)
+                    repo.launchHomeRefreshInBackground(BuildConfig.TMDB_API_KEY, forceRestart = true)
+                    _lanStatusMessage.value = "✓ JSON 配置导入成功，正在刷新首页"
+                    _importCompletedTick.value += 1
+                }
+                is LanPushEvent.LiveSourceUrl -> {
+                    _lanStatusMessage.value = "正在校验并获取直播源..."
+                    val (_, count) = repo.importLiveSourceUrl(event.name, event.url, event.epgUrl)
+                    _lanStatusMessage.value = "✓ 直播源「${event.name}」导入成功（共 $count 个频道）"
+                    _importCompletedTick.value += 1
+                }
+                is LanPushEvent.LiveSourceContent -> {
+                    _lanStatusMessage.value = "正在解析本地直播列表..."
+                    val (_, count) = repo.importLiveSourceContent(event.name, event.content, event.epgUrl)
+                    _lanStatusMessage.value = "✓ 直播源「${event.name}」导入成功（共 $count 个频道）"
+                    _importCompletedTick.value += 1
+                }
+                is LanPushEvent.SearchQuery -> {
+                    _lanStatusMessage.value = "已接收手机推搜：${event.keyword}"
+                    lanSyncEngine.enqueueRemoteSearch(event.keyword)
+                }
+            }
+        }.onFailure { err ->
+            _lanStatusMessage.value = "操作失败：${err.message ?: "请检查链接或文件格式"}"
+        }
+    }
 
     override suspend fun getStateJson(): String {
         val vodConfigs = repo.observeSourceConfigs().first()
@@ -59,6 +148,8 @@ class TvLanAdminService @Inject constructor(
         val upIsNext = prefs.liveChannelUpIsNext.first()
         val passthrough = prefs.audioPassthroughEnabled.first()
         val voice = prefs.voiceEnhanceEnabled.first()
+        val adFilter = prefs.hlsAdFilterEnabled.first()
+        val prefetch = prefs.vodPrefetchEnabled.first()
         val sections = TvHomeSectionPolicy.resolveSections(prefs.tvHomeSectionPrefs.first())
 
         val root = buildJsonObject {
@@ -93,6 +184,8 @@ class TvLanAdminService @Inject constructor(
                 put("liveChannelUpIsNext", upIsNext)
                 put("audioPassthroughEnabled", passthrough)
                 put("voiceEnhanceEnabled", voice)
+                put("hlsAdFilterEnabled", adFilter)
+                put("vodPrefetchEnabled", prefetch)
             })
             put("homeSections", buildJsonArray {
                 sections.forEach { sec ->
@@ -105,6 +198,57 @@ class TvLanAdminService @Inject constructor(
             })
         }
         return root.toString()
+    }
+
+    override suspend fun importVodUrl(url: String): String {
+        _lanStatusMessage.value = "正在导入影视源..."
+        return runCatching {
+            repo.importConfigFromUrl(url)
+            repo.launchHomeRefreshInBackground(BuildConfig.TMDB_API_KEY, forceRestart = true)
+            _importCompletedTick.value += 1
+            "已导入影视源并开始刷新电视首页".also { _lanStatusMessage.value = "✓ $it" }
+        }.onFailure { err ->
+            _lanStatusMessage.value = "导入失败：${err.message ?: "请检查链接"}"
+        }.getOrThrow()
+    }
+
+    override suspend fun importVodJson(name: String, json: String): String {
+        _lanStatusMessage.value = "正在导入本地 JSON..."
+        return runCatching {
+            repo.importConfigFromJson(json, "lan://push", name)
+            repo.launchHomeRefreshInBackground(BuildConfig.TMDB_API_KEY, forceRestart = true)
+            _importCompletedTick.value += 1
+            "已导入「$name」并开始刷新电视首页".also { _lanStatusMessage.value = "✓ $it" }
+        }.onFailure { err ->
+            _lanStatusMessage.value = "导入失败：${err.message ?: "JSON 格式错误"}"
+        }.getOrThrow()
+    }
+
+    override suspend fun importLiveUrl(name: String, url: String, epgUrl: String): String {
+        _lanStatusMessage.value = "正在校验并导入直播源..."
+        return runCatching {
+            val (_, count) = repo.importLiveSourceUrl(name, url, epgUrl)
+            _importCompletedTick.value += 1
+            "直播源「$name」导入成功（共 $count 个频道）".also { _lanStatusMessage.value = "✓ $it" }
+        }.onFailure { err ->
+            _lanStatusMessage.value = "直播源导入失败：${err.message ?: "无法获取列表"}"
+        }.getOrThrow()
+    }
+
+    override suspend fun importLiveContent(name: String, content: String, epgUrl: String): String {
+        _lanStatusMessage.value = "正在解析本地直播列表..."
+        return runCatching {
+            val (_, count) = repo.importLiveSourceContent(name, content, epgUrl)
+            _importCompletedTick.value += 1
+            "直播源「$name」导入成功（共 $count 个频道）".also { _lanStatusMessage.value = "✓ $it" }
+        }.onFailure { err ->
+            _lanStatusMessage.value = "直播源解析失败：${err.message ?: "格式异常"}"
+        }.getOrThrow()
+    }
+
+    override suspend fun pushSearch(keyword: String): String {
+        lanSyncEngine.enqueueRemoteSearch(keyword)
+        return "已推送至电视搜索：$keyword".also { _lanStatusMessage.value = it }
     }
 
     override suspend fun activateVodConfig(id: String): String {
@@ -135,6 +279,8 @@ class TvLanAdminService @Inject constructor(
             key == "liveChannelUpIsNext" -> prefs.setLiveChannelUpIsNext(enabled)
             key == "audioPassthroughEnabled" -> prefs.setAudioPassthroughEnabled(enabled)
             key == "voiceEnhanceEnabled" -> prefs.setVoiceEnhanceEnabled(enabled)
+            key == "hlsAdFilterEnabled" -> prefs.setHlsAdFilterEnabled(enabled)
+            key == "vodPrefetchEnabled" -> prefs.setVodPrefetchEnabled(enabled)
             key.startsWith("section:") -> {
                 val secId = key.removePrefix("section:")
                 val current = TvHomeSectionPolicy.resolveSections(prefs.tvHomeSectionPrefs.first())

@@ -10,7 +10,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -45,11 +46,13 @@ fun TvLibraryScreen(
     val sortByYear by viewModel.sortByYear.collectAsState()
     val items by viewModel.items.collectAsState()
     val firstItemFocusRequester = remember { FocusRequester() }
+    val categoryRowState = rememberLazyListState()
     val isCompactTv = LocalConfiguration.current.screenHeightDp <= 600
 
     LaunchedEffect(enterContentTick) {
         if (enterContentTick > 0) {
-            repeat(5) {
+            runCatching { categoryRowState.scrollToItem(0, 0) }
+            repeat(8) {
                 delay(45L)
                 if (runCatching { firstItemFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
             }
@@ -70,14 +73,15 @@ fun TvLibraryScreen(
         TvSectionTitle(title = "片库", subtitle = "${items.size} 部")
 
         LazyRow(
+            state = categoryRowState,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             contentPadding = PaddingValues(vertical = 6.dp, horizontal = 4.dp)
         ) {
-            items(viewModel.categories) { cat ->
+            itemsIndexed(viewModel.categories) { idx, cat ->
                 TvActionButton(
                     text = cat,
                     primary = cat == selected,
-                    modifier = if (cat == viewModel.categories.first()) Modifier.focusRequester(firstItemFocusRequester) else Modifier,
+                    modifier = if (idx == 0) Modifier.focusRequester(firstItemFocusRequester) else Modifier,
                     onClick = { viewModel.selectCategory(cat) }
                 )
             }

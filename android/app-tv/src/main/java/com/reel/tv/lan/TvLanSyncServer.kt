@@ -48,9 +48,19 @@ class TvLanSyncServer(
 
     fun start(preferredPort: Int = 9978): String? {
         stop()
-        val socket = runCatching { ServerSocket(preferredPort) }
-            .getOrElse { runCatching { ServerSocket(0) }.getOrNull() }
-            ?: return null
+        val socket = runCatching {
+            ServerSocket().apply {
+                reuseAddress = true
+                bind(java.net.InetSocketAddress(preferredPort))
+            }
+        }.getOrElse {
+            runCatching {
+                ServerSocket().apply {
+                    reuseAddress = true
+                    bind(java.net.InetSocketAddress(0))
+                }
+            }.getOrNull()
+        } ?: return null
         serverSocket = socket
         acceptJob = scope.launch {
             while (isActive && !socket.isClosed) {
@@ -71,7 +81,7 @@ class TvLanSyncServer(
 
     private fun handleClient(socket: Socket) {
         socket.use { s ->
-            s.soTimeout = 10_000
+            s.soTimeout = 30_000
             val input = BufferedInputStream(s.getInputStream())
             val output = s.getOutputStream()
 
@@ -200,18 +210,43 @@ class TvLanSyncServer(
         val url = obj["url"]?.jsonPrimitive?.content?.trim().orEmpty()
         val rawJson = obj["json"]?.jsonPrimitive?.content?.trim().orEmpty()
         val name = obj["name"]?.jsonPrimitive?.content?.trim().orEmpty().ifBlank { "手机推送源" }
+        val bridge = adminBridge
         when {
             url.startsWith("http://") || url.startsWith("https://") -> {
-                _events.tryEmit(LanPushEvent.VodSourceUrl(url))
-                writeResponse(output, 200, "application/json; charset=utf-8", """{"ok":true,"message":"已发送至电视，正在导入影视源"}""")
+                if (bridge != null) {
+                    runCatching { runBlocking { bridge.importVodUrl(url) } }
+                        .onSuccess { msg ->
+                            val payload = buildJsonObject { put("ok", true); put("message", msg) }.toString()
+                            writeResponse(output, 200, "application/json; charset=utf-8", payload)
+                        }
+                        .onFailure { err ->
+                            val payload = buildJsonObject { put("ok", false); put("error", err.message ?: "导入影视源失败") }.toString()
+                            writeResponse(output, 400, "application/json; charset=utf-8", payload)
+                        }
+                } else {
+                    _events.tryEmit(LanPushEvent.VodSourceUrl(url))
+                    writeResponse(output, 200, "application/json; charset=utf-8", """{"ok":true,"message":"已发送至电视，正在导入影视源"}""")
+                }
             }
             rawJson.isNotBlank() -> {
                 if (runCatching { Json.parseToJsonElement(rawJson) }.isFailure) {
                     writeResponse(output, 400, "application/json; charset=utf-8", """{"ok":false,"error":"上传的文件不是合法 JSON"}""")
                     return
                 }
-                _events.tryEmit(LanPushEvent.VodSourceJson(name, rawJson))
-                writeResponse(output, 200, "application/json; charset=utf-8", """{"ok":true,"message":"已发送 JSON 配置至电视"}""")
+                if (bridge != null) {
+                    runCatching { runBlocking { bridge.importVodJson(name, rawJson) } }
+                        .onSuccess { msg ->
+                            val payload = buildJsonObject { put("ok", true); put("message", msg) }.toString()
+                            writeResponse(output, 200, "application/json; charset=utf-8", payload)
+                        }
+                        .onFailure { err ->
+                            val payload = buildJsonObject { put("ok", false); put("error", err.message ?: "导入 JSON 失败") }.toString()
+                            writeResponse(output, 400, "application/json; charset=utf-8", payload)
+                        }
+                } else {
+                    _events.tryEmit(LanPushEvent.VodSourceJson(name, rawJson))
+                    writeResponse(output, 200, "application/json; charset=utf-8", """{"ok":true,"message":"已发送 JSON 配置至电视"}""")
+                }
             }
             else -> {
                 writeResponse(output, 400, "application/json; charset=utf-8", """{"ok":false,"error":"请输入 http(s) 影视源地址或上传 JSON 文件"}""")
@@ -229,14 +264,39 @@ class TvLanSyncServer(
         val url = obj["url"]?.jsonPrimitive?.content?.trim().orEmpty()
         val content = obj["content"]?.jsonPrimitive?.content?.trim().orEmpty()
         val epgUrl = obj["epgUrl"]?.jsonPrimitive?.content?.trim().orEmpty()
+        val bridge = adminBridge
         when {
             url.startsWith("http://") || url.startsWith("https://") -> {
-                _events.tryEmit(LanPushEvent.LiveSourceUrl(name, url, epgUrl))
-                writeResponse(output, 200, "application/json; charset=utf-8", """{"ok":true,"message":"已发送直播源地址至电视"}""")
+                if (bridge != null) {
+                    runCatching { runBlocking { bridge.importLiveUrl(name, url, epgUrl) } }
+                        .onSuccess { msg ->
+                            val payload = buildJsonObject { put("ok", true); put("message", msg) }.toString()
+                            writeResponse(output, 200, "application/json; charset=utf-8", payload)
+                        }
+                        .onFailure { err ->
+                            val payload = buildJsonObject { put("ok", false); put("error", err.message ?: "导入直播源失败") }.toString()
+                            writeResponse(output, 400, "application/json; charset=utf-8", payload)
+                        }
+                } else {
+                    _events.tryEmit(LanPushEvent.LiveSourceUrl(name, url, epgUrl))
+                    writeResponse(output, 200, "application/json; charset=utf-8", """{"ok":true,"message":"已发送直播源地址至电视"}""")
+                }
             }
             content.isNotBlank() -> {
-                _events.tryEmit(LanPushEvent.LiveSourceContent(name, content, epgUrl))
-                writeResponse(output, 200, "application/json; charset=utf-8", """{"ok":true,"message":"已上传直播列表至电视"}""")
+                if (bridge != null) {
+                    runCatching { runBlocking { bridge.importLiveContent(name, content, epgUrl) } }
+                        .onSuccess { msg ->
+                            val payload = buildJsonObject { put("ok", true); put("message", msg) }.toString()
+                            writeResponse(output, 200, "application/json; charset=utf-8", payload)
+                        }
+                        .onFailure { err ->
+                            val payload = buildJsonObject { put("ok", false); put("error", err.message ?: "解析直播列表失败") }.toString()
+                            writeResponse(output, 400, "application/json; charset=utf-8", payload)
+                        }
+                } else {
+                    _events.tryEmit(LanPushEvent.LiveSourceContent(name, content, epgUrl))
+                    writeResponse(output, 200, "application/json; charset=utf-8", """{"ok":true,"message":"已上传直播列表至电视"}""")
+                }
             }
             else -> {
                 writeResponse(output, 400, "application/json; charset=utf-8", """{"ok":false,"error":"请输入直播源 URL 或上传 M3U/TXT 文件"}""")
@@ -251,8 +311,21 @@ class TvLanSyncServer(
             writeResponse(output, 400, "application/json; charset=utf-8", """{"ok":false,"error":"请输入要搜索的片名"}""")
             return
         }
-        _events.tryEmit(LanPushEvent.SearchQuery(keyword))
-        writeResponse(output, 200, "application/json; charset=utf-8", """{"ok":true,"message":"已推送至电视搜索：$keyword"}""")
+        val bridge = adminBridge
+        if (bridge != null) {
+            runCatching { runBlocking { bridge.pushSearch(keyword) } }
+                .onSuccess { msg ->
+                    val payload = buildJsonObject { put("ok", true); put("message", msg) }.toString()
+                    writeResponse(output, 200, "application/json; charset=utf-8", payload)
+                }
+                .onFailure { err ->
+                    val payload = buildJsonObject { put("ok", false); put("error", err.message ?: "推搜失败") }.toString()
+                    writeResponse(output, 400, "application/json; charset=utf-8", payload)
+                }
+        } else {
+            _events.tryEmit(LanPushEvent.SearchQuery(keyword))
+            writeResponse(output, 200, "application/json; charset=utf-8", """{"ok":true,"message":"已推送至电视搜索：$keyword"}""")
+        }
     }
 
     private fun readUntilHeaderEnd(input: BufferedInputStream): ByteArray? {
@@ -463,7 +536,7 @@ async function post(btn,path,data,onSuccess){
     const j=await r.json();
     show(j.ok?('✓ '+(j.message||'操作成功')):('✕ '+(j.error||'操作失败')),j.ok?'ok':'err');
     if(j.ok && onSuccess) onSuccess();
-    if(j.ok) setTimeout(()=>loadState(false), 700);
+    if(j.ok) setTimeout(()=>loadState(false), 150);
   }catch(e){show('✕ 无法连接电视，请确认手机与电视在同一 Wi-Fi','err');}
   finally{if(btn){btn.disabled=false;btn.textContent=old;}}
 }
@@ -523,7 +596,9 @@ async function loadState(announce){
       renderToggle('launchDirectlyToLive','启动直达电视直播','每次打开掌灯直接全屏播放上次看的电视频道',!!s.launchDirectlyToLive)+
       renderToggle('liveChannelUpIsNext','遥控器上键切下一台','关闭时改为上键上一台、下键下一台',!!s.liveChannelUpIsNext)+
       renderToggle('audioPassthroughEnabled','HDMI 音频源码直通（杜比 / DTS）','将原始音轨直接透传给回音壁或功放解码',!!s.audioPassthroughEnabled)+
-      renderToggle('voiceEnhanceEnabled','夜间人声增强','提升人物对白清晰度、柔和大动态音效',!!s.voiceEnhanceEnabled);
+      renderToggle('voiceEnhanceEnabled','夜间人声增强','提升人物对白清晰度、柔和大动态音效',!!s.voiceEnhanceEnabled)+
+      renderToggle('hlsAdFilterEnabled','智能过滤片源插播广告','自动剔除第三方 m3u8 切片插播的 5-45 秒赌博/贴片广告',s.hlsAdFilterEnabled!==false)+
+      renderToggle('vodPrefetchEnabled','多线程分片预取','晚高峰并发预拉后续视频分片，遇限流自动降级',s.vodPrefetchEnabled!==false);
 
     const secs=st.homeSections||[];
     document.getElementById('sectionSettings').innerHTML=secs.map(sec=>

@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.net.Uri
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -42,6 +43,7 @@ import com.reel.core.model.SourceConfig
 import com.reel.phone.ui.sources.PortraitCaptureActivity
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -50,7 +52,16 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.net.Proxy
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
+
+sealed interface TvConnectState {
+    data object Idle : TvConnectState
+    data class Connecting(val url: String) : TvConnectState
+    data class Connected(val url: String) : TvConnectState
+    data class Error(val url: String, val reason: String) : TvConnectState
+}
 
 @HiltViewModel
 class TvRemoteConfigViewModel @Inject constructor(
@@ -100,6 +111,71 @@ class TvRemoteConfigViewModel @Inject constructor(
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
+    private val _connectState = MutableStateFlow<TvConnectState>(TvConnectState.Idle)
+    val connectState: StateFlow<TvConnectState> = _connectState.asStateFlow()
+    private var probeJob: Job? = null
+
+    private val probeClient: OkHttpClient by lazy {
+        okHttpClient.newBuilder()
+            .proxy(Proxy.NO_PROXY)
+            .connectTimeout(3_500L, TimeUnit.MILLISECONDS)
+            .readTimeout(3_500L, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
+    private val lanPushClient: OkHttpClient by lazy {
+        okHttpClient.newBuilder()
+            .proxy(Proxy.NO_PROXY)
+            .connectTimeout(5_000L, TimeUnit.MILLISECONDS)
+            .readTimeout(30_000L, TimeUnit.MILLISECONDS)
+            .writeTimeout(15_000L, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
+    fun connectToTv(rawUrl: String) {
+        val clean = rawUrl.trim().trimEnd('/')
+        if (!clean.startsWith("http://", ignoreCase = true) && !clean.startsWith("https://", ignoreCase = true)) {
+            _connectState.value = TvConnectState.Error(clean, "地址格式不正确，请扫描电视二维码或输入 http://IP:9978")
+            return
+        }
+        probeJob?.cancel()
+        _connectState.value = TvConnectState.Connecting(clean)
+        probeJob = viewModelScope.launch {
+            val probeResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    val req = Request.Builder().url("$clean/api/state").get().build()
+                    probeClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) error("电视返回异常状态 HTTP ${resp.code}")
+                        val body = resp.body?.string().orEmpty()
+                        if (!body.contains("\"ok\"")) error("目标地址不是掌灯 TV 控制台")
+                    }
+                }
+            }
+            probeResult.onSuccess {
+                _connectState.value = TvConnectState.Connected(clean)
+            }.onFailure { err ->
+                val detail = when {
+                    err.message?.contains("timeout", ignoreCase = true) == true -> "连接超时（3.5s），请确认手机与电视连接在同一 Wi-Fi"
+                    err.message?.contains("refused", ignoreCase = true) == true -> "电视控制台未启动，请在电视端重新点开扫码二维码"
+                    err.message?.contains("unreachable", ignoreCase = true) == true -> "网络不可达，请确认手机未开启蜂窝数据/VPN 或隔离访客 Wi-Fi"
+                    else -> err.message?.take(60)?.ifBlank { "无法连接电视" } ?: "无法连接电视"
+                }
+                _connectState.value = TvConnectState.Error(clean, detail)
+            }
+        }
+    }
+
+    fun cancelOrDisconnect() {
+        probeJob?.cancel()
+        _connectState.value = TvConnectState.Idle
+    }
+
+    fun reportWebDisconnect(url: String, reason: String) {
+        if (_connectState.value is TvConnectState.Connected) {
+            _connectState.value = TvConnectState.Error(url, reason)
+        }
+    }
+
     fun pushPhoneConfigToTv(tvBaseUrl: String, cfg: SourceConfig, onPushed: () -> Unit) {
         val base = tvBaseUrl.trimEnd('/')
         viewModelScope.launch {
@@ -118,7 +194,7 @@ class TvRemoteConfigViewModel @Inject constructor(
                         .url("$base/api/vod")
                         .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
                         .build()
-                    okHttpClient.newCall(req).execute().use { resp ->
+                    lanPushClient.newCall(req).execute().use { resp ->
                         val body = resp.body?.string().orEmpty()
                         val json = runCatching { JSONObject(body) }.getOrNull()
                         if (!resp.isSuccessful || json?.optBoolean("ok", false) != true) {
@@ -152,11 +228,12 @@ fun TvRemoteConfigScreen(
     val phoneConfigs by viewModel.phoneConfigs.collectAsState()
     val message by viewModel.message.collectAsState()
     val syncState by viewModel.syncState.collectAsState()
+    val connectState by viewModel.connectState.collectAsState()
     var remoteSearchInput by remember { mutableStateOf("") }
     val busy by viewModel.busy.collectAsState()
     val snackbar = remember { SnackbarHostState() }
 
-    var tvUrl by remember { mutableStateOf<String?>(null) }
+    val tvUrl = (connectState as? TvConnectState.Connected)?.url
     var manualInput by remember { mutableStateOf("") }
     var showSyncSheet by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
@@ -169,8 +246,9 @@ fun TvRemoteConfigScreen(
 
     val qrLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
         val raw = result.contents?.trim().orEmpty()
-        if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)) {
-            tvUrl = raw
+        if (raw.isNotBlank()) {
+            manualInput = raw
+            viewModel.connectToTv(raw)
         }
     }
 
@@ -277,7 +355,8 @@ fun TvRemoteConfigScreen(
                 }
             }
 
-            if (tvUrl == null) {
+            when (val cs = connectState) {
+                is TvConnectState.Idle -> {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -359,12 +438,7 @@ fun TvRemoteConfigScreen(
                                 modifier = Modifier.fillMaxWidth()
                             )
                             OutlinedButton(
-                                onClick = {
-                                    val clean = manualInput.trim()
-                                    if (clean.startsWith("http://") || clean.startsWith("https://")) {
-                                        tvUrl = clean
-                                    }
-                                },
+                                onClick = { viewModel.connectToTv(manualInput) },
                                 border = BorderStroke(1.dp, ReelColors.Lamp.copy(alpha = 0.5f)),
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.fillMaxWidth()
@@ -374,42 +448,129 @@ fun TvRemoteConfigScreen(
                         }
                     }
                 }
-            } else {
-                val activeUrl = tvUrl!!
-                AndroidView(
-                    factory = { ctx ->
-                        WebView(ctx).apply {
-                            setBackgroundColor(ReelColors.Ink.toArgb())
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            webViewClient = object : WebViewClient() {
-                                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = false
-                            }
-                            webChromeClient = object : WebChromeClient() {
-                                override fun onShowFileChooser(
-                                    webView: WebView?,
-                                    filePathCallback: ValueCallback<Array<Uri>>?,
-                                    fileChooserParams: FileChooserParams?
-                                ): Boolean {
-                                    pendingFileCallback?.onReceiveValue(null)
-                                    pendingFileCallback = filePathCallback
-                                    filePickerLauncher.launch("*/*")
-                                    return true
+                }
+                is TvConnectState.Connecting -> {
+                    Box(
+                        modifier = Modifier.fillMaxSize().padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            color = ReelColors.Ink2,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, ReelColors.Line),
+                            modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                CircularProgressIndicator(color = ReelColors.Lamp, strokeWidth = 2.5.dp, modifier = Modifier.size(32.dp))
+                                Text("正在连接掌灯 TV…", color = ReelColors.Paper, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                                Text(cs.url, color = ReelColors.Dim, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("正在校验同一局域网连通性（最多 3.5 秒）", color = ReelColors.Faint, fontSize = 12.sp)
+                                OutlinedButton(onClick = { viewModel.cancelOrDisconnect() }, shape = RoundedCornerShape(10.dp)) {
+                                    Text("取消", color = ReelColors.Paper)
                                 }
                             }
-                            loadUrl(activeUrl)
-                            webViewRef = this
                         }
-                    },
-                    update = { view ->
-                        if (view.url != activeUrl) {
-                            view.loadUrl(activeUrl)
+                    }
+                }
+                is TvConnectState.Error -> {
+                    Box(
+                        modifier = Modifier.fillMaxSize().padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            color = ReelColors.Ink2,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, ReelColors.LiveRed.copy(alpha = 0.45f)),
+                            modifier = Modifier.widthIn(max = 440.dp).fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(22.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Text("无法连接掌灯 TV", color = ReelColors.Paper, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = 19.sp)
+                                Text(cs.reason, color = ReelColors.LiveRed, fontSize = 13.5.sp, lineHeight = 20.sp)
+                                if (cs.url.isNotBlank()) {
+                                    Text("目标地址：${cs.url}", color = ReelColors.Dim, fontSize = 12.sp)
+                                }
+                                Text(
+                                    text = "排查建议：\n• 确认手机与电视连接同一个路由器 Wi-Fi（非访客网络）\n• 手机关闭 VPN 或临时关闭移动数据\n• 电视端打开「掌灯 TV → 扫码按钮」后再试",
+                                    color = ReelColors.BodyText,
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 20.sp
+                                )
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Button(
+                                        onClick = { viewModel.connectToTv(cs.url) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = ReelColors.Lamp, contentColor = ReelColors.LampInk),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("重试连接", fontWeight = FontWeight.Bold) }
+                                    OutlinedButton(
+                                        onClick = ::launchScanner,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("重新扫码", color = ReelColors.Paper) }
+                                }
+                                TextButton(onClick = { viewModel.cancelOrDisconnect() }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                                    Text("返回手动输入", color = ReelColors.Dim, fontSize = 12.5.sp)
+                                }
+                            }
                         }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                )
+                    }
+                }
+                is TvConnectState.Connected -> {
+                    val activeUrl = cs.url
+                    AndroidView(
+                        factory = { ctx ->
+                            WebView(ctx).apply {
+                                setBackgroundColor(ReelColors.Ink.toArgb())
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = false
+                                    override fun onReceivedError(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                        error: WebResourceError?
+                                    ) {
+                                        if (request?.isForMainFrame == true) {
+                                            viewModel.reportWebDisconnect(
+                                                activeUrl,
+                                                "与电视连接已断开（${error?.description ?: "网络异常"}），请确认处于同一 Wi-Fi"
+                                            )
+                                        }
+                                    }
+                                }
+                                webChromeClient = object : WebChromeClient() {
+                                    override fun onShowFileChooser(
+                                        webView: WebView?,
+                                        filePathCallback: ValueCallback<Array<Uri>>?,
+                                        fileChooserParams: FileChooserParams?
+                                    ): Boolean {
+                                        pendingFileCallback?.onReceiveValue(null)
+                                        pendingFileCallback = filePathCallback
+                                        filePickerLauncher.launch("*/*")
+                                        return true
+                                    }
+                                }
+                                loadUrl(activeUrl)
+                                webViewRef = this
+                            }
+                        },
+                        update = { view ->
+                            if (view.url != activeUrl) {
+                                view.loadUrl(activeUrl)
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                    )
+                }
             }
         }
     }

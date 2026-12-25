@@ -50,14 +50,21 @@ class DetailViewModel @Inject constructor(
         loadJob = viewModelScope.launch {
             val item = repository.getMediaById(mediaId) ?: return@launch
             val hist = runCatching { repository.getWatchHistory(mediaId) }.getOrNull()
+            val adPenalized = runCatching { repository.getAdPenalizedSiteKeys() }.getOrDefault(emptySet())
             // Fast 0ms path: show cached/Room playable routes immediately without flashing Loading
             val cachedRoutes = runCatching { repository.getCachedPlayableRoutes(item.id) }.getOrDefault(emptyList())
             val preferredIdx = cachedRoutes.let { list ->
-                val bySite = hist?.siteKey?.takeIf(String::isNotBlank)?.let { sk ->
+                val hasCleanDirect = list.any {
+                    it.routeType == com.reel.core.model.RouteType.DIRECT && it.siteKey !in adPenalized
+                }
+                val bySite = hist?.siteKey?.takeIf { it.isNotBlank() && (!hasCleanDirect || it !in adPenalized) }?.let { sk ->
                     list.indexOfFirst { it.siteKey == sk && (hist.routeFlag.isBlank() || it.flag == hist.routeFlag) }
                         .takeIf { it >= 0 }
                 }
-                bySite ?: list.indexOfFirst { it.routeType == com.reel.core.model.RouteType.DIRECT }.takeIf { it >= 0 } ?: 0
+                bySite
+                    ?: list.indexOfFirst { it.routeType == com.reel.core.model.RouteType.DIRECT && it.siteKey !in adPenalized }.takeIf { it >= 0 }
+                    ?: list.indexOfFirst { it.routeType == com.reel.core.model.RouteType.DIRECT }.takeIf { it >= 0 }
+                    ?: 0
             }
             _uiState.update {
                 it.copy(
@@ -182,8 +189,16 @@ class DetailViewModel @Inject constructor(
     fun selectRoute(index: Int) {
         _uiState.update { state ->
             val rs = state.routeState as? RouteState.Ready ?: return@update state
-            state.copy(routeState = rs.copy(selectedIndex = index.coerceIn(0, rs.routes.lastIndex)))
+            val safeIdx = index.coerceIn(0, rs.routes.lastIndex)
+            val route = rs.routes[safeIdx]
+            val ep = resolveMatchingEpisode(route.episodes, state.watchHistory)
+            if (ep != null) repository.prewarmEpisode(route, ep)
+            state.copy(routeState = rs.copy(selectedIndex = safeIdx))
         }
+    }
+
+    fun prewarmEpisode(route: PlayRoute, episode: com.reel.core.model.Episode) {
+        repository.prewarmEpisode(route, episode)
     }
 
     fun searchMoreRoutes() {

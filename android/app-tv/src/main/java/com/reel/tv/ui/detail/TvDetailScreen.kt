@@ -62,6 +62,24 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
+ * Full playback snapshot forwarded from TV Detail to TvVodPlayerActivity so mid-season
+ * episode clicks launch at 0ms without mistakenly falling back to stale watch history.
+ */
+data class TvPlayLaunchParams(
+    val mediaId: String,
+    val routeIndex: Int,
+    val episodeIndex: Int,
+    val title: String = "",
+    val siteKey: String = "",
+    val siteName: String = "",
+    val routeFlag: String = "",
+    val vodId: String = "",
+    val rawPlayUrl: String = "",
+    val episodeName: String = "",
+    val startPositionMs: Long = 0L
+)
+
+/**
  * Infuse-inspired TV Detail screen:
  * - Full-bleed cinema backdrop + sharp 2:3 poster + frosted metadata pills + 24sp+ body
  * - Auto-focus on Play button
@@ -71,7 +89,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun TvDetailScreen(
     mediaId: String,
-    onPlayEpisode: (mediaId: String, routeIndex: Int, episodeIndex: Int) -> Unit,
+    onPlayEpisode: (TvPlayLaunchParams) -> Unit,
     onBack: () -> Unit,
     viewModel: TvDetailViewModel = hiltViewModel()
 ) {
@@ -83,6 +101,13 @@ fun TvDetailScreen(
     val playButtonFocusRequester = remember { FocusRequester() }
     var showRoutePicker by remember { mutableStateOf(false) }
     var reverseEpisodes by remember { mutableStateOf(false) }
+    var focusedEpisodeTarget by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+
+    LaunchedEffect(focusedEpisodeTarget) {
+        val target = focusedEpisodeTarget ?: return@LaunchedEffect
+        delay(220L)
+        viewModel.prewarmEpisodeAt(target.first, target.second)
+    }
 
     // Item 8.4: Scroll to top & re-focus Play whenever opening another film via "相似可播推荐"
     LaunchedEffect(media?.id) {
@@ -293,8 +318,26 @@ fun TvDetailScreen(
                                 modifier = Modifier.focusRequester(playButtonFocusRequester),
                                 onFocused = ::scrollToTop,
                                 onClick = {
-                                    if (episodes.isNotEmpty()) {
-                                        onPlayEpisode(media.id, state.selectedRouteIndex, resumeIdx)
+                                    val targetEp = episodes.getOrNull(resumeIdx)
+                                    if (targetEp != null && currentRoute != null) {
+                                        val startPos = if (state.watchHistory != null && resumeIdx == matchedResumeIdx && state.watchHistory!!.positionMs > 5_000L) {
+                                            state.watchHistory!!.positionMs
+                                        } else 0L
+                                        onPlayEpisode(
+                                            TvPlayLaunchParams(
+                                                mediaId = media.id,
+                                                routeIndex = state.selectedRouteIndex,
+                                                episodeIndex = resumeIdx,
+                                                title = media.title,
+                                                siteKey = currentRoute.siteKey,
+                                                siteName = currentRoute.siteName,
+                                                routeFlag = currentRoute.flag,
+                                                vodId = currentRoute.vodId,
+                                                rawPlayUrl = targetEp.playUrl,
+                                                episodeName = targetEp.name,
+                                                startPositionMs = startPos
+                                            )
+                                        )
                                     }
                                 }
                             )
@@ -365,7 +408,29 @@ fun TvDetailScreen(
                                 val globalIdx = activeChunk.first + offset
                                 val isResumeEp = matchedResumeIdx >= 0 && globalIdx == matchedResumeIdx
                                 TvFocusCard(
-                                    onClick = { onPlayEpisode(media.id, state.selectedRouteIndex, globalIdx) },
+                                    onFocused = {
+                                        focusedEpisodeTarget = state.selectedRouteIndex to globalIdx
+                                    },
+                                    onClick = {
+                                        val startPos = if (isResumeEp && state.watchHistory != null && state.watchHistory!!.positionMs > 5_000L) {
+                                            state.watchHistory!!.positionMs
+                                        } else 0L
+                                        onPlayEpisode(
+                                            TvPlayLaunchParams(
+                                                mediaId = media.id,
+                                                routeIndex = state.selectedRouteIndex,
+                                                episodeIndex = globalIdx,
+                                                title = media.title,
+                                                siteKey = currentRoute?.siteKey.orEmpty(),
+                                                siteName = currentRoute?.siteName.orEmpty(),
+                                                routeFlag = currentRoute?.flag.orEmpty(),
+                                                vodId = currentRoute?.vodId.orEmpty(),
+                                                rawPlayUrl = ep.playUrl,
+                                                episodeName = ep.name,
+                                                startPositionMs = startPos
+                                            )
+                                        )
+                                    },
                                     containerColor = if (isResumeEp) Color(0xFF2E2417) else ReelColors.Ink2,
                                     focusedScale = 1.08f,
                                     dimUnfocusedAlpha = 0.88f,

@@ -462,7 +462,10 @@ fun DetailScreen(
                                     SourceChip(
                                         label = "$from-$to",
                                         selected = cIdx == selectedChunk,
-                                        onClick = { selectedChunk = cIdx }
+                                        onClick = {
+                                            selectedChunk = cIdx
+                                            allEps.getOrNull(cIdx * 20)?.let { ep -> viewModel.prewarmEpisode(activeRoute, ep) }
+                                        }
                                     )
                                 }
                             }

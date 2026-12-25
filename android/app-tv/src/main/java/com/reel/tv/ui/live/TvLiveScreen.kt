@@ -493,7 +493,6 @@ fun TvLiveScreen(
         if (showLanDialog) {
             LanQrDialog(
                 title = "扫码导入直播源",
-                onEvent = viewModel::handleLanEvent,
                 onDismiss = { showLanDialog = false }
             )
         }

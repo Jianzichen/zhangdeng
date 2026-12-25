@@ -15,8 +15,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,37 +33,31 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.reel.core.designsystem.theme.ReelColors
-import com.reel.tv.lan.LanPushEvent
 import com.reel.tv.lan.QrBitmapGenerator
 import com.reel.tv.lan.TvLanAdminEntryPoint
-import com.reel.tv.lan.TvLanSyncServer
 import dagger.hilt.android.EntryPointAccessors
 
 @Composable
 fun LanQrDialog(
     title: String = "手机扫码控制台",
-    subtitle: String = "手机与电视连接同一 Wi-Fi，扫码即可导源、切换/删除配置、远程管理 TV 设置与搜片",
+    subtitle: String = "手机与电视连接同一 Wi-Fi，扫码即可导源、切换/删除配置、远程管理 TV 设置与搜片（关闭此窗口后手机控制台仍保持连接）",
     statusMessage: String = "",
-    onEvent: (LanPushEvent) -> Unit,
     onDismiss: () -> Unit
 ) {
     val appContext = LocalContext.current.applicationContext
-    val adminBridge = remember(appContext) {
+    val adminService = remember(appContext) {
         runCatching {
             EntryPointAccessors.fromApplication(appContext, TvLanAdminEntryPoint::class.java).adminService()
         }.getOrNull()
     }
-    val server = remember(adminBridge) { TvLanSyncServer(adminBridge = adminBridge) }
     var url by remember { mutableStateOf<String?>(null) }
+    val liveLanStatus = adminService?.lanStatusMessage?.collectAsState()?.value.orEmpty()
+    val effectiveStatus = liveLanStatus.ifBlank { statusMessage }
 
-    DisposableEffect(Unit) {
-        url = server.start()
-        onDispose { server.stop() }
-    }
-
-    LaunchedEffect(server) {
-        server.events.collect { event ->
-            onEvent(event)
+    // Persistent singleton server: NEVER call stop() when closing the dialog so phone can keep configuring!
+    LaunchedEffect(adminService) {
+        url = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            adminService?.ensureServerStarted()
         }
     }
 
@@ -125,15 +119,15 @@ fun LanQrDialog(
                     fontWeight = FontWeight.Bold,
                     fontSize = 20.sp
                 )
-                if (statusMessage.isNotBlank()) {
+                if (effectiveStatus.isNotBlank()) {
                     val statusColor = when {
-                        statusMessage.contains("失败") || statusMessage.contains("错误") || statusMessage.contains("无法") -> ReelColors.LiveRed
-                        statusMessage.contains("正在") -> ReelColors.Lamp
+                        effectiveStatus.contains("失败") || effectiveStatus.contains("错误") || effectiveStatus.contains("无法") -> ReelColors.LiveRed
+                        effectiveStatus.contains("正在") -> ReelColors.Lamp
                         else -> ReelColors.FastGreen
                     }
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        text = statusMessage,
+                        text = effectiveStatus,
                         color = statusColor,
                         fontFamily = TvFontFamily,
                         fontSize = 17.sp,

@@ -144,13 +144,50 @@ class SubtitleSearchClient @Inject constructor(
         val dir = File(cacheDir, "subtitles").apply { mkdirs() }
         val safeName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
         val out = File(dir, safeName)
-        val shifted = if (offsetMs == 0L) rawText else shiftSrtOrVttTimestamps(rawText, offsetMs)
+        val cleaned = cleanAdSubtitleCues(rawText)
+        val shifted = if (offsetMs == 0L) cleaned else shiftSrtOrVttTimestamps(cleaned, offsetMs)
         out.writeText(shifted, Charsets.UTF_8)
         return out
     }
 
     companion object {
         private val TIMESTAMP_REGEX = Regex("(\\d{2}):(\\d{2}):(\\d{2})([,.])(\\d{3})")
+        private val SUB_AD_GAMBLING_REGEX = Regex(
+            """(?i)(澳门(威尼斯|新葡京|永利|银河|金沙|美高梅|皇冠|太阳城|线上|赌场|官方)|威尼斯人|新葡京|太阳城娱乐|真人荷官|真人发牌|在线荷官|棋牌娱乐|首存送|注册送彩金|高额返水|免费试玩.{0,8}(网址|域名|注册)|专业博彩|官方直营.{0,6}(棋牌|娱乐|博彩))"""
+        )
+        private val SUB_AD_SPAM_URL_REGEX = Regex(
+            """(?i)((最新网址|官方网址|备用网址|永久域名|下载APP|加微信|联系微信|加QQ|电报群|飞机群|t\.me/)\s*[:：]?\s*\S+|https?://\S+\.(cc|vip|xyz|top|bet|win|app|me|club|icu)\b|\bwww\.[a-z0-9-]+\.(cc|vip|xyz|top|bet|win|app|me|club|icu)\b)"""
+        )
+
+        /**
+         * Strips high-confidence gambling/marquee/spam-URL ad cues from SRT/VTT cue blocks
+         * and ASS `Dialogue:` lines without touching normal dialogue or headers.
+         */
+        fun cleanAdSubtitleCues(content: String): String {
+            if (content.isBlank()) return content
+            val normalized = content.replace("\r\n", "\n").replace("\r", "\n")
+            val isAss = normalized.contains("[Events]") && normalized.contains("Dialogue:")
+            if (isAss) {
+                return normalized.lineSequence()
+                    .filter { line ->
+                        if (!line.startsWith("Dialogue:", ignoreCase = true)) true
+                        else !isAdCueText(line)
+                    }
+                    .joinToString("\n")
+            }
+            // SRT / VTT cue blocks separated by blank lines
+            val blocks = normalized.split(Regex("\n{2,}"))
+            val kept = blocks.filter { block ->
+                val trimmed = block.trim()
+                if (trimmed.isEmpty()) return@filter false
+                if (trimmed.startsWith("WEBVTT", ignoreCase = true) || trimmed.startsWith("NOTE")) return@filter true
+                !isAdCueText(trimmed)
+            }
+            return kept.joinToString("\n\n")
+        }
+
+        private fun isAdCueText(text: String): Boolean =
+            SUB_AD_GAMBLING_REGEX.containsMatchIn(text) || SUB_AD_SPAM_URL_REGEX.containsMatchIn(text)
 
         /**
          * Detects BOM / strict UTF-8 / falls back cleanly to GB18030 for legacy Chinese subtitles.

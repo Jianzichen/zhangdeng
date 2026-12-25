@@ -72,8 +72,10 @@ val TvNavRailCollapsedWidth = 96.dp
 
 /**
  * Deterministic D-pad state machine for TV left rail:
- * - Collapsed + focus on rail: Right key -> expand in place (zero jump); OK -> select & enter content
- * - Expanded + focus on rail: Left key -> collapse in place (stay on rail); Right key -> collapse & enter content first button; OK -> select, collapse & enter content first button
+ * - Focusing the rail automatically expands it in place so labels are readable
+ * - Right key: collapses rail and immediately enters the targeted/current page's content area in ONE press
+ * - OK key: selects, collapses & enters content first button
+ * - Left key: consumed so focus stays safely on rail
  * - Leaving rail automatically collapses it
  */
 @OptIn(ExperimentalComposeUiApi::class)
@@ -90,9 +92,11 @@ fun TvNavRail(
     var isExpanded by remember { mutableStateOf(false) }
     var focusedDest by remember { mutableStateOf<TvDestination?>(null) }
 
-    // Collapse only after focus genuinely leaves the rail (debounced so sibling Up/Down focus transfers never flicker-collapse)
+    // Auto-expand when focused; collapse after focus genuinely leaves the rail (debounced so sibling Up/Down transfers never flicker)
     LaunchedEffect(railFocused) {
-        if (!railFocused) {
+        if (railFocused) {
+            isExpanded = true
+        } else {
             delay(60L)
             isExpanded = false
         }
@@ -119,27 +123,16 @@ fun TvNavRail(
                     Key.DirectionUp -> focusedDest == TvDestination.entries.first()
                     Key.DirectionDown -> focusedDest == TvDestination.entries.last()
                     Key.DirectionRight -> {
-                        if (!isExpanded) {
-                            // Collapsed -> Right expands in place without jumping focus
-                            isExpanded = true
-                            true
+                        isExpanded = false
+                        val target = focusedDest ?: selected
+                        if (target != selected && target != TvDestination.LIVE) {
+                            onSelectAndEnterContent(target)
                         } else {
-                            // Expanded -> Right collapses and moves focus to page's first button
-                            isExpanded = false
                             onEnterCurrentContent()
-                            true
                         }
+                        true
                     }
-                    Key.DirectionLeft -> {
-                        if (isExpanded) {
-                            // Expanded -> Left collapses in place while keeping focus on rail
-                            isExpanded = false
-                            true
-                        } else {
-                            // Already collapsed -> consume Left so focus stays steady on rail
-                            true
-                        }
-                    }
+                    Key.DirectionLeft -> true
                     else -> false
                 }
             }

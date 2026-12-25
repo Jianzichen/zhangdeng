@@ -24,8 +24,8 @@
 
 ## 下载安装
 
-- **手机 / 平板版最新 APK（v0.3.0）**：[zhangdeng-v0.3.0-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/v0.3.0/zhangdeng-v0.3.0-release.apk)（Android 8.0+）
-- **TV 大屏版最新 APK（v0.2.0）**：[zhangdeng-tv-v0.2.0-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/tv-v0.2.0/zhangdeng-tv-v0.2.0-release.apk)（Android 5.0+，兼容智能电视、4K 投影仪、蓝光机与机顶盒）
+- **手机 / 平板版最新 APK（v0.3.1）**：[zhangdeng-v0.3.1-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/v0.3.1/zhangdeng-v0.3.1-release.apk)（Android 8.0+）
+- **TV 大屏版最新 APK（v0.2.1）**：[zhangdeng-tv-v0.2.1-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/tv-v0.2.1/zhangdeng-tv-v0.2.1-release.apk)（Android 5.0+，兼容智能电视、4K 投影仪、蓝光机与机顶盒）
 - **全部历史版本与更新日志**：[GitHub Releases](https://github.com/Jianzichen/zhangdeng/releases/latest)
 
 > 手机 / 平板端安装后可在 **「我的 → 右上角设置 → 关于 → 检查更新」** 一键检测新版本；TV 端可在 **「设置 → 缓存与更新 → 检查新版本」** 检测更新。
@@ -66,6 +66,12 @@
 - `assets/`：掌灯矢量图标（SVG）
 
 ## 更新日志
+
+### 手机 / 平板版 v0.3.1 & TV 版 v0.2.1（2026-12-25）
+- **纯本地 HLS 播中去广告 & 广告源头降权治本（零画面遮罩）**：新增多维 `HlsAdFilter` 自动切除第三方 m3u8 播中 5–45 秒赌博/贴片广告（含 RFC 8216 `AES-128` 隐式 IV 保真与 35% 误删保护下限）；新增持久化广告源降权名单与 `RouteAdRanker` 分级选线（干净直连 → 自动命中插播广告 → 手动标记硬广 → 解析/网盘）；双端播放页一键「有广告·换干净源」（自动标记旧站并秒切干净直连源）及设置页重置名单；软字幕（SRT/VTT/ASS）自动清洗博彩/棋牌/网址垃圾推广词。
+- **双端起播提速与续播精准对齐**：修复 TV 详情页透传参数（防止误播旧集历史），双端新增聚焦/切分片预热与 DNS/HEAD 预热；`HlsSegmentPrefetcher` 首帧第 0 片独占带宽（不再抢跑后续分片），点播起播缓冲降至 `650ms` 并启用 IPv4 优先 DNS 与 `ExoPlayer` 热复用（切集彻底清空旧音频/字幕轨道覆盖与 `volume = 1f`）；双端手动切线统一接入 `EpisodeMatcher` 按集名对齐；详情页预选线路跳过已降权广告站。
+- **TV 遥控交互与大屏专项修复**：左侧导航栏聚焦自动展开、单次右键直接进入右侧影片区（含横向/纵向滚动归零、空态兜底与冷启动延迟聚焦）；播放页下键选集/上键设置黑框 8 秒无操作自动隐藏，且打开选集抽屉自动定位并聚焦当前集；末尾「立即播放/立即下集」自动聚焦并让出确认键，点击直接连播不再暂停；首页刷新按钮新增平滑 `360°` 旋转动画与「正在刷新… / ✓ 首页已刷新」状态胶囊；右上角三按钮（抽片/刷新/扫码）按遥控下键直达内容区；滚动后顶栏独立成行不再遮挡海报；长辈模式（`1.15f`）上键设置行改为横向滚动不溢出。
+- **手机扫码配置 TV 稳定性与体验升级**：扫码前增加 `3.5s` `Proxy.NO_PROXY` 预探活与断连重试排查页（杜绝不同 Wi-Fi 黑屏）；推源请求独立绕过 VPN/系统代理；`TvLanSyncServer` 升级为 `reuseAddress = true` 常驻单例，支持连续配置多项不断连，`30s` 同步挂起回执真实导入/搜片结果；TV 直播源与当前激活源变更实时自动重载频道列表。
 
 ### 手机 / 平板版 v0.3.0 & TV 版 v0.2.0（2026-12-25）
 - **高清封面与视觉美学升级**：统一 `PosterUrlUpgrader` 高清封面管线与 `backdropUrl → posterUrl` 双链回退（杜绝续播空白封面与竖图拉伸，无横图启用类型匹配 `CinemaMoodPalette` 影院暖光底）；新增 **4×2 电影票** 与 **2×2 迷你** 桌面继续观看小组件（`PNG` `180×270` 真透明圆角 + `cachedUrl == targetUrl` 强校验防换片闪旧图）。
@@ -201,5 +207,5 @@ cd android
 ./gradlew :app-tv:assembleRelease
 ```
 输出 APK 分别位于：
-- 手机 / 平板版：`android/app-phone/build/outputs/apk/release/zhangdeng-v0.3.0-release.apk`
-- TV 大屏版：`android/app-tv/build/outputs/apk/release/zhangdeng-tv-v0.2.0-release.apk`
+- 手机 / 平板版：`android/app-phone/build/outputs/apk/release/zhangdeng-v0.3.1-release.apk`
+- TV 大屏版：`android/app-tv/build/outputs/apk/release/zhangdeng-tv-v0.2.1-release.apk`

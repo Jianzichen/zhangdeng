@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -43,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -100,6 +102,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -309,6 +312,9 @@ private fun TvVodPlayerContent(
     var voiceEnhanceEnabled by remember { mutableStateOf(false) }
     var nightModeEnabled by remember { mutableStateOf(false) }
     var vodPrefetchEnabled by remember { mutableStateOf(true) }
+    var hlsAdFilterEnabled by remember { mutableStateOf(true) }
+    val adPenalizedSites by repo.observeAdPenalizedSiteKeys().collectAsState(initial = emptySet())
+    var playerInstance by remember { mutableStateOf(controller.exoPlayer) }
     var reverseEpisodes by remember { mutableStateOf(false) }
     var sleepTimerMode by remember { mutableIntStateOf(0) }
     var sleepTimerEndMs by remember { mutableLongStateOf(0L) }
@@ -339,12 +345,32 @@ private fun TvVodPlayerContent(
     var subBgAlpha by remember { mutableFloatStateOf(0.55f) }
     val episodeFocusRequester = remember { FocusRequester() }
     val settingsFocusRequester = remember { FocusRequester() }
+    val nextEpPlayFocusRequester = remember { FocusRequester() }
+    val showNextEpCard = nextEpCountdownSec > 0 &&
+        panel == VodOverlayPanel.NONE &&
+        routes.getOrNull(routeIndex)?.episodes?.getOrNull(episodeIndex + 1) != null
+
+    LaunchedEffect(showNextEpCard) {
+        if (showNextEpCard) {
+            delay(50L)
+            runCatching { nextEpPlayFocusRequester.requestFocus() }
+        }
+    }
 
     // Auto-hide playback progress HUD after 4.5 seconds of remote inactivity while playing
     LaunchedEffect(showHud, isPaused, panel, lastInteractionMs) {
         if (showHud && !isPaused && panel == VodOverlayPanel.NONE) {
             delay(4_500L)
             showHud = false
+        }
+    }
+
+    // Auto-hide bottom episode picker / top settings drawer after 8 seconds of remote inactivity while playing
+    LaunchedEffect(panel, isPaused, toastMsg, lastInteractionMs) {
+        val isPlaybackError = toastMsg.contains("失败") || toastMsg.contains("超时")
+        if (panel != VodOverlayPanel.NONE && !isPaused && !isPlaybackError) {
+            delay(8_000L)
+            panel = VodOverlayPanel.NONE
         }
     }
 
@@ -401,7 +427,12 @@ private fun TvVodPlayerContent(
                     voiceEnhanceEnabled = voiceEnhanceEnabled
                 )
             )
-            controller.configureVodOptions(VodPlaybackOptions(prefetchEnabled = vodPrefetchEnabled))
+            controller.configureVodOptions(
+                VodPlaybackOptions(
+                    prefetchEnabled = vodPrefetchEnabled,
+                    adFilterEnabled = hlsAdFilterEnabled
+                )
+            )
 
             fun triggerAutoSwitch(rIdxCur: Int, eIdxCur: Int, isRebuffer: Boolean, errDetail: String?) {
                 timeoutJob?.cancel()
@@ -455,6 +486,7 @@ private fun TvVodPlayerContent(
                     val candidate = routes.getOrNull(idx)
                     candidate != null &&
                         candidate.routeType != com.reel.core.model.RouteType.CLOUD_DRIVE &&
+                        candidate.siteKey !in adPenalizedSites &&
                         !RouteCooldownRegistry.isCooledDown(candidate.siteKey)
                 }
                 if (nextRoute != null) {
@@ -533,8 +565,15 @@ private fun TvVodPlayerContent(
                     if (!isPaused) {
                         triggerAutoSwitch(rIdx, eIdx, isRebuffer = true, errDetail = null)
                     }
+                },
+                onAdsFiltered = { blocks, secs ->
+                    if (r.siteKey.isNotBlank()) {
+                        scope.launch(Dispatchers.IO) { runCatching { repo.recordAutoHlsAdHit(r.siteKey) } }
+                    }
+                    toastMsg = "已自动屏蔽 ${blocks} 段片源插播广告（省时 ${secs}s）"
                 }
             )
+            playerInstance = exo
             exo.setPlaybackSpeed(speed)
             playerViewRef?.player = exo
 
@@ -542,7 +581,13 @@ private fun TvVodPlayerContent(
             timeoutJob = scope.launch {
                 delay(5_000L)
                 if (controller.currentPositionMs() <= 0L && !isPaused) {
-                    val nextRoute = failoverState.nextUntriedAfter(rIdx)
+                    val nextRoute = failoverState.nextUntriedAfter(rIdx) { idx ->
+                        val candidate = routes.getOrNull(idx)
+                        candidate != null &&
+                            candidate.routeType != com.reel.core.model.RouteType.CLOUD_DRIVE &&
+                            candidate.siteKey !in adPenalizedSites &&
+                            !RouteCooldownRegistry.isCooledDown(candidate.siteKey)
+                    }
                     if (nextRoute != null) {
                         val nextEpIdx = eIdx.coerceIn(0, (routes[nextRoute].episodes.size - 1).coerceAtLeast(0))
                         toastMsg = "${r.siteName} 起播超时，已自动切至 ${routes[nextRoute].siteName}"
@@ -582,6 +627,7 @@ private fun TvVodPlayerContent(
         voiceEnhanceEnabled = prefs.voiceEnhanceEnabled.first()
         nightModeEnabled = prefs.nightModeEnabled.first()
         vodPrefetchEnabled = prefs.vodPrefetchEnabled.first()
+        hlsAdFilterEnabled = prefs.hlsAdFilterEnabled.first()
         subBgAlpha = prefs.subtitleBgAlpha.first()
         val item = repo.getMediaById(mediaId) ?: if (snapRawPlayUrl.isNotBlank() || (snapSiteKey.isNotBlank() && snapVodId.isNotBlank())) {
             MediaItem(id = mediaId, title = snapTitle.ifBlank { "正在播放" })
@@ -592,13 +638,21 @@ private fun TvVodPlayerContent(
         outroSkipSec = skip?.outroSeconds ?: 0
         val hist = repo.getWatchHistory(item.id)
 
-        // Item 3: 0ms instant snapshot start when launching from Continue Watching (no waiting for full-site search!)
-        val fastUrl = snapRawPlayUrl.ifBlank { hist?.rawPlayUrl.orEmpty() }
-        val fastSiteKey = snapSiteKey.ifBlank { hist?.siteKey.orEmpty() }
-        val fastSiteName = snapSiteName.ifBlank { hist?.siteName.orEmpty() }.ifBlank { "上次源" }
-        val fastFlag = snapRouteFlag.ifBlank { hist?.routeFlag.orEmpty() }
-        val fastEpName = snapEpName.ifBlank { hist?.episodeName.orEmpty() }
-        val fastResumeMs = if (snapStartPosMs > 5_000L) snapStartPosMs else (hist?.positionMs?.takeIf { it > 5_000L } ?: 0L)
+        // Item 3 & 5A: 0ms instant snapshot start ONLY when snapshot matches the requested episode
+        // (prevents clicking Episode 18 from accidentally playing a stale Episode 1 history URL!).
+        val histMatchesRequestedEp = hist != null &&
+            (snapEpName.isBlank() || hist.episodeName.isBlank() || hist.episodeName == snapEpName) &&
+            (hist.episodeIndex == null || hist.episodeIndex == initialEpisodeIndex)
+        val fastUrl = snapRawPlayUrl.ifBlank { if (histMatchesRequestedEp) hist?.rawPlayUrl.orEmpty() else "" }
+        val fastSiteKey = snapSiteKey.ifBlank { if (histMatchesRequestedEp) hist?.siteKey.orEmpty() else "" }
+        val fastSiteName = snapSiteName.ifBlank { if (histMatchesRequestedEp) hist?.siteName.orEmpty() else "" }.ifBlank { "上次源" }
+        val fastFlag = snapRouteFlag.ifBlank { if (histMatchesRequestedEp) hist?.routeFlag.orEmpty() else "" }
+        val fastEpName = snapEpName.ifBlank { if (histMatchesRequestedEp) hist?.episodeName.orEmpty() else "" }
+        val fastResumeMs = if (snapStartPosMs > 5_000L) {
+            snapStartPosMs
+        } else if (histMatchesRequestedEp && hist.positionMs > 5_000L) {
+            hist.positionMs
+        } else 0L
 
         if (fastUrl.isNotBlank() && fastSiteKey.isNotBlank()) {
             val synthetic = PlayRoute(
@@ -691,8 +745,8 @@ private fun TvVodPlayerContent(
     }
 
     // Single lifecycle-scoped listener (prevents duplicate STATE_ENDED skips & keeps isPaused accurate)
-    DisposableEffect(controller.exoPlayer) {
-        val exo = controller.exoPlayer
+    DisposableEffect(playerInstance) {
+        val exo = playerInstance
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPaused = !playing
@@ -723,6 +777,63 @@ private fun TvVodPlayerContent(
             val mime = if (ext == "vtt") androidx.media3.common.MimeTypes.TEXT_VTT else androidx.media3.common.MimeTypes.APPLICATION_SUBRIP
             controller.attachExternalSubtitle(android.net.Uri.fromFile(f), mime, payload.title, payload.lang)
             toastMsg = "已挂载手机推送字幕：${payload.title.take(18)}"
+        }
+    }
+
+    fun reportHardAdAndSwitchToCleanRoute() {
+        val curRoute = routes.getOrNull(routeIndex) ?: return
+        val bannedKeys = adPenalizedSites + curRoute.siteKey
+        val curEpName = curRoute.episodes.getOrNull(episodeIndex)?.name
+        panel = VodOverlayPanel.NONE
+        scope.launch {
+            if (curRoute.siteKey.isNotBlank()) {
+                withContext(Dispatchers.IO) { runCatching { repo.markSiteHasHardAd(curRoute.siteKey) } }
+            }
+            val cleanIdx = routes.indexOfFirst { r ->
+                r.siteKey !in bannedKeys &&
+                    r.routeType == com.reel.core.model.RouteType.DIRECT &&
+                    r.episodes.isNotEmpty()
+            }
+            if (cleanIdx >= 0) {
+                val target = routes[cleanIdx]
+                val targetEpIdx = com.reel.core.model.EpisodeMatcher.resolveResumeIndex(
+                    target.episodes, curEpName, episodeIndex
+                ).coerceAtLeast(0)
+                failoverState.markTried(routeIndex)
+                routes.forEachIndexed { idx, rt ->
+                    if (rt.siteKey in bannedKeys) failoverState.markTried(idx)
+                }
+                toastMsg = "已降权「${curRoute.siteName}」，正切至干净源「${target.siteName}」"
+                startPlayback(cleanIdx, targetEpIdx, positionMs)
+                return@launch
+            }
+            val m = media
+            if (m != null) {
+                toastMsg = "已降权「${curRoute.siteName}」，正在搜寻其他干净线路…"
+                val expanded = runCatching { repo.searchMoreRoutesForMedia(m, routes) }.getOrDefault(routes)
+                val existingKeys = routes.map { "${it.siteKey}|${it.flag}|${it.vodId}" }.toSet()
+                val newClean = expanded.firstOrNull { r ->
+                    "${r.siteKey}|${r.flag}|${r.vodId}" !in existingKeys &&
+                        r.siteKey !in bannedKeys &&
+                        r.routeType == com.reel.core.model.RouteType.DIRECT &&
+                        r.episodes.isNotEmpty()
+                }
+                if (newClean != null) {
+                    val newIdx = routes.size
+                    routes = routes + newClean
+                    failoverState = VodRouteFailoverState(routes.size)
+                    routes.forEachIndexed { idx, rt ->
+                        if (rt.siteKey in bannedKeys) failoverState.markTried(idx)
+                    }
+                    val targetEpIdx = com.reel.core.model.EpisodeMatcher.resolveResumeIndex(
+                        newClean.episodes, curEpName, episodeIndex
+                    ).coerceAtLeast(0)
+                    toastMsg = "已自动切至干净源「${newClean.siteName}」"
+                    startPlayback(newIdx, targetEpIdx, positionMs)
+                    return@launch
+                }
+            }
+            toastMsg = "已标记「${curRoute.siteName}」含广告，暂未搜到其他干净源"
         }
     }
 
@@ -810,7 +921,7 @@ private fun TvVodPlayerContent(
     }
 
     // D-pad shortcut contract
-    LaunchedEffect(panel, isPaused, showBurnInDimmer, routeIndex, episodeIndex) {
+    LaunchedEffect(panel, isPaused, showBurnInDimmer, routeIndex, episodeIndex, showNextEpCard) {
         registerKeyHandler { event ->
             if (event.action != KeyEvent.ACTION_DOWN) return@registerKeyHandler false
             val isPlaybackControlKey = when (event.keyCode) {
@@ -834,7 +945,11 @@ private fun TvVodPlayerContent(
             }
             when (event.keyCode) {
                 KeyEvent.KEYCODE_BACK -> {
-                    if (panel != VodOverlayPanel.NONE) {
+                    if (showNextEpCard) {
+                        nextEpDismissedForIndex = episodeIndex
+                        nextEpCountdownSec = -1
+                        true
+                    } else if (panel != VodOverlayPanel.NONE) {
                         panel = VodOverlayPanel.NONE
                         true
                     } else {
@@ -851,7 +966,10 @@ private fun TvVodPlayerContent(
                     }
                 }
                 KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                    if (panel == VodOverlayPanel.NONE) {
+                    // Let the focused "立即播放" / "取消" button handle OK when next-episode card is showing!
+                    if (showNextEpCard) {
+                        false
+                    } else if (panel == VodOverlayPanel.NONE) {
                         val playing = controller.togglePlayPause()
                         isPaused = !playing
                         pausedSinceMs = if (isPaused) System.currentTimeMillis() else 0L
@@ -867,7 +985,9 @@ private fun TvVodPlayerContent(
                     true
                 }
                 KeyEvent.KEYCODE_DPAD_LEFT -> {
-                    if (panel == VodOverlayPanel.NONE) {
+                    if (showNextEpCard) {
+                        false
+                    } else if (panel == VodOverlayPanel.NONE) {
                         val step = if (event.repeatCount > 2) 30_000L else 10_000L
                         val cur = controller.currentPositionMs()
                         if (pendingSeekTargetMs < 0L) seekOriginMs = cur
@@ -887,7 +1007,9 @@ private fun TvVodPlayerContent(
                     } else false
                 }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    if (panel == VodOverlayPanel.NONE) {
+                    if (showNextEpCard) {
+                        false
+                    } else if (panel == VodOverlayPanel.NONE) {
                         val step = if (event.repeatCount > 2) 30_000L else 10_000L
                         val cur = controller.currentPositionMs()
                         if (pendingSeekTargetMs < 0L) seekOriginMs = cur
@@ -1092,15 +1214,31 @@ private fun TvVodPlayerContent(
                     .padding(horizontal = TvOverscanPadding.Horizontal, vertical = 22.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("切换线路", color = ReelColors.Lamp, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Text("切换线路", color = ReelColors.Lamp, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    TvActionButton(
+                        text = "有广告 · 换干净源",
+                        onClick = { reportHardAdAndSwitchToCleanRoute() }
+                    )
+                }
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     itemsIndexed(routes) { idx, r ->
+                        val isAdSite = r.siteKey in adPenalizedSites
                         TvActionButton(
-                            text = "${r.siteName} ${r.flag}".trim(),
+                            text = buildString {
+                                append("${r.siteName} ${r.flag}".trim())
+                                if (isAdSite) append(" · 广告")
+                            },
                             primary = idx == routeIndex,
                             onClick = {
                                 failoverState.reset()
-                                val targetEp = episodeIndex.coerceIn(0, (r.episodes.size - 1).coerceAtLeast(0))
+                                val curEpName = curRoute?.episodes?.getOrNull(episodeIndex)?.name
+                                val targetEp = com.reel.core.model.EpisodeMatcher.resolveResumeIndex(
+                                    r.episodes, curEpName, episodeIndex
+                                ).coerceAtLeast(0)
                                 panel = VodOverlayPanel.NONE
                                 startPlayback(idx, targetEp, positionMs)
                             }
@@ -1110,14 +1248,22 @@ private fun TvVodPlayerContent(
                 Text("选集", color = ReelColors.Lamp, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 val rawEps = curRoute?.episodes.orEmpty()
                 val displayEps = if (reverseEpisodes) rawEps.mapIndexed { i, ep -> i to ep }.reversed() else rawEps.mapIndexed { i, ep -> i to ep }
-                LaunchedEffect(panel) {
+                val episodeRowState = rememberLazyListState()
+                LaunchedEffect(panel, episodeIndex, reverseEpisodes) {
                     if (panel == VodOverlayPanel.BOTTOM_EPISODES) {
+                        val posInDisplay = displayEps.indexOfFirst { it.first == episodeIndex }
+                        if (posInDisplay >= 0) {
+                            runCatching { episodeRowState.scrollToItem(posInDisplay + 1) }
+                        }
                         delay(60L)
                         runCatching { episodeFocusRequester.requestFocus() }
                     }
                 }
                 // Item 6: Place 正序/倒序 inline as the FIRST item inside the Episode row so focus never jumps up to Routes!
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                LazyRow(
+                    state = episodeRowState,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     item(key = "ep_order_toggle") {
                         TvActionButton(
                             text = if (reverseEpisodes) "⇅ 倒序" else "⇅ 正序",
@@ -1159,78 +1305,100 @@ private fun TvVodPlayerContent(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text("画面与倍速", color = ReelColors.Lamp, fontFamily = TvFontFamily, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    TvActionButton(
-                        text = when (resizeMode) {
-                            AspectRatioFrameLayout.RESIZE_MODE_FILL -> "画面：铺满"
-                            AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "画面：裁剪"
-                            else -> "画面：原始"
-                        },
-                        modifier = Modifier.focusRequester(settingsFocusRequester),
-                        onClick = {
-                            resizeMode = when (resizeMode) {
-                                AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                                AspectRatioFrameLayout.RESIZE_MODE_FILL -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(end = 24.dp)
+                ) {
+                    item {
+                        TvActionButton(
+                            text = when (resizeMode) {
+                                AspectRatioFrameLayout.RESIZE_MODE_FILL -> "画面：铺满"
+                                AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "画面：裁剪"
+                                else -> "画面：原始"
+                            },
+                            modifier = Modifier.focusRequester(settingsFocusRequester),
+                            onClick = {
+                                resizeMode = when (resizeMode) {
+                                    AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                                    AspectRatioFrameLayout.RESIZE_MODE_FILL -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                    else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                }
                             }
-                        }
-                    )
-                    listOf(1.0f, 1.25f, 1.5f, 2.0f).forEach { sp ->
+                        )
+                    }
+                    itemsIndexed(listOf(1.0f, 1.25f, 1.5f, 2.0f)) { _, sp ->
                         TvActionButton(
                             text = "${sp}x",
                             primary = speed == sp,
                             onClick = { speed = sp; controller.setSpeed(sp) }
                         )
                     }
+                    item {
+                        TvActionButton(
+                            text = "有广告·换干净源",
+                            onClick = { reportHardAdAndSwitchToCleanRoute() }
+                        )
+                    }
                 }
                 Text("声音与定时", color = ReelColors.Lamp, fontFamily = TvFontFamily, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    TvActionButton(
-                        text = if (passthroughEnabled) "源码直通：开" else "源码直通：关",
-                        primary = passthroughEnabled,
-                        onClick = {
-                            passthroughEnabled = !passthroughEnabled
-                            scope.launch { prefs.setAudioPassthroughEnabled(passthroughEnabled) }
-                            startPlayback(routeIndex, episodeIndex, positionMs)
-                        }
-                    )
-                    TvActionButton(
-                        text = if (voiceEnhanceEnabled) "人声增强：开" else "人声增强：关",
-                        primary = voiceEnhanceEnabled,
-                        onClick = {
-                            voiceEnhanceEnabled = !voiceEnhanceEnabled
-                            scope.launch { prefs.setVoiceEnhanceEnabled(voiceEnhanceEnabled) }
-                            controller.setVoiceEnhance(voiceEnhanceEnabled)
-                        }
-                    )
-                    TvActionButton(
-                        text = if (nightModeEnabled) "防炸耳：开" else "防炸耳：关",
-                        primary = nightModeEnabled,
-                        onClick = {
-                            nightModeEnabled = !nightModeEnabled
-                            scope.launch { prefs.setNightModeEnabled(nightModeEnabled) }
-                            controller.setNightMode(nightModeEnabled)
-                        }
-                    )
-                    TvActionButton(
-                        text = when (sleepTimerMode) {
-                            15 -> "定时：15分"
-                            30 -> "定时：30分"
-                            60 -> "定时：60分"
-                            else -> "定时：关"
-                        },
-                        primary = sleepTimerMode > 0,
-                        onClick = {
-                            sleepTimerMode = when (sleepTimerMode) {
-                                0 -> 15
-                                15 -> 30
-                                30 -> 60
-                                else -> 0
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(end = 24.dp)
+                ) {
+                    item {
+                        TvActionButton(
+                            text = if (passthroughEnabled) "源码直通：开" else "源码直通：关",
+                            primary = passthroughEnabled,
+                            onClick = {
+                                passthroughEnabled = !passthroughEnabled
+                                scope.launch { prefs.setAudioPassthroughEnabled(passthroughEnabled) }
+                                startPlayback(routeIndex, episodeIndex, positionMs)
                             }
-                            sleepTimerEndMs = if (sleepTimerMode > 0) System.currentTimeMillis() + sleepTimerMode * 60_000L else 0L
-                            controller.setVolume(1f)
-                        }
-                    )
+                        )
+                    }
+                    item {
+                        TvActionButton(
+                            text = if (voiceEnhanceEnabled) "人声增强：开" else "人声增强：关",
+                            primary = voiceEnhanceEnabled,
+                            onClick = {
+                                voiceEnhanceEnabled = !voiceEnhanceEnabled
+                                scope.launch { prefs.setVoiceEnhanceEnabled(voiceEnhanceEnabled) }
+                                controller.setVoiceEnhance(voiceEnhanceEnabled)
+                            }
+                        )
+                    }
+                    item {
+                        TvActionButton(
+                            text = if (nightModeEnabled) "防炸耳：开" else "防炸耳：关",
+                            primary = nightModeEnabled,
+                            onClick = {
+                                nightModeEnabled = !nightModeEnabled
+                                scope.launch { prefs.setNightModeEnabled(nightModeEnabled) }
+                                controller.setNightMode(nightModeEnabled)
+                            }
+                        )
+                    }
+                    item {
+                        TvActionButton(
+                            text = when (sleepTimerMode) {
+                                15 -> "定时：15分"
+                                30 -> "定时：30分"
+                                60 -> "定时：60分"
+                                else -> "定时：关"
+                            },
+                            primary = sleepTimerMode > 0,
+                            onClick = {
+                                sleepTimerMode = when (sleepTimerMode) {
+                                    0 -> 15
+                                    15 -> 30
+                                    30 -> 60
+                                    else -> 0
+                                }
+                                sleepTimerEndMs = if (sleepTimerMode > 0) System.currentTimeMillis() + sleepTimerMode * 60_000L else 0L
+                                controller.setVolume(1f)
+                            }
+                        )
+                    }
                 }
                 Text(
                     text = if (subTracks.isEmpty()) "片头片尾预设（当前片源为内嵌硬字幕）" else "字幕与片头片尾",
@@ -1323,8 +1491,11 @@ private fun TvVodPlayerContent(
                         TvActionButton(
                             text = "立即播放",
                             primary = true,
+                            modifier = Modifier.focusRequester(nextEpPlayFocusRequester),
                             onClick = {
+                                lastAdvancedKey = "$routeIndex|$episodeIndex"
                                 nextEpCountdownSec = -1
+                                saveProgressNow()
                                 failoverState.reset()
                                 startPlayback(routeIndex, episodeIndex + 1, 0L)
                             }

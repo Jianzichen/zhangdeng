@@ -52,10 +52,19 @@ class TvDetailViewModel @Inject constructor(
             val inWatchlist = repo.observeIsInWatchlist(base.id).first()
             val diary = repo.observeLatestDiary(base.id).first()
             val history = repo.getWatchHistory(base.id)
+            val adPenalized = runCatching { repo.getAdPenalizedSiteKeys() }.getOrDefault(emptySet())
             val fastRoutes = runCatching { repo.getCachedPlayableRoutes(base.id) }.getOrDefault(base.routes)
-            val preferredRoute = history?.siteKey?.let { key ->
-                fastRoutes.indexOfFirst { it.siteKey == key }.takeIf { it >= 0 }
-            } ?: 0
+            val preferredRoute = run {
+                val hasCleanDirect = fastRoutes.any {
+                    it.routeType == com.reel.core.model.RouteType.DIRECT && it.siteKey !in adPenalized
+                }
+                val byHist = history?.siteKey?.takeIf { it.isNotBlank() && (!hasCleanDirect || it !in adPenalized) }?.let { key ->
+                    fastRoutes.indexOfFirst { it.siteKey == key }.takeIf { it >= 0 }
+                }
+                byHist
+                    ?: fastRoutes.indexOfFirst { it.routeType == com.reel.core.model.RouteType.DIRECT && it.siteKey !in adPenalized }.takeIf { it >= 0 }
+                    ?: 0
+            }
 
             val activeEps = fastRoutes.getOrNull(preferredRoute.coerceIn(0, (fastRoutes.size - 1).coerceAtLeast(0)))?.episodes.orEmpty()
             val resumeEpIdx = if (history != null) {
@@ -113,9 +122,15 @@ class TvDetailViewModel @Inject constructor(
                     } else routes
                     repo.cacheMedia(base.copy(routes = hydrated))
                     _uiState.update { cur ->
-                        val pIdx = (cur.watchHistory?.siteKey?.let { key ->
+                        val hasCleanDirect = hydrated.any {
+                            it.routeType == com.reel.core.model.RouteType.DIRECT && it.siteKey !in adPenalized
+                        }
+                        val byHist = cur.watchHistory?.siteKey?.takeIf { it.isNotBlank() && (!hasCleanDirect || it !in adPenalized) }?.let { key ->
                             hydrated.indexOfFirst { it.siteKey == key }.takeIf { it >= 0 }
-                        } ?: 0).coerceIn(0, (hydrated.size - 1).coerceAtLeast(0))
+                        }
+                        val pIdx = (byHist
+                            ?: hydrated.indexOfFirst { it.routeType == com.reel.core.model.RouteType.DIRECT && it.siteKey !in adPenalized }.takeIf { it >= 0 }
+                            ?: 0).coerceIn(0, (hydrated.size - 1).coerceAtLeast(0))
                         val hydratedEps = hydrated.getOrNull(pIdx)?.episodes.orEmpty()
                         val h = cur.watchHistory
                         val hydratedResumeIdx = if (h != null && hydratedEps.isNotEmpty()) {
@@ -159,6 +174,16 @@ class TvDetailViewModel @Inject constructor(
 
     fun selectChunk(index: Int) {
         _uiState.update { it.copy(selectedChunkIndex = index) }
+        val rIdx = _uiState.value.selectedRouteIndex
+        val startEp = (index * 20).coerceAtLeast(0)
+        prewarmEpisodeAt(rIdx, startEp)
+    }
+
+    fun prewarmEpisodeAt(routeIndex: Int, episodeIndex: Int) {
+        val route = _uiState.value.routes.getOrNull(routeIndex) ?: return
+        val ep = route.episodes.getOrNull(episodeIndex) ?: return
+        repo.prewarmEpisode(route, ep)
+        route.episodes.getOrNull(episodeIndex + 1)?.let { repo.prewarmEpisode(route, it) }
     }
 
     fun toggleWatchlist() {

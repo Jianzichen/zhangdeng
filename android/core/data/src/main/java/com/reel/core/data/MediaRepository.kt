@@ -1522,11 +1522,33 @@ class MediaRepository @Inject constructor(
     suspend fun sortRoutesByPolicy(mediaKey: String, routes: List<PlayRoute>): List<PlayRoute> {
         if (routes.size <= 1) return routes
         val records = playabilityDao.getForFilm(mediaKey).associateBy { it.siteKey }
+        val adPenalties = prefs.getAdSitePenalties()
         return routes.sortedWith(
             compareBy<PlayRoute> { routeTypeRank(it.routeType) }
-                .thenByDescending { routeFeedbackScore(records[it.siteKey]) }
+                .thenBy { RouteAdRanker.tierRank(adPenalties[it.siteKey] ?: 0) }
+                .thenByDescending {
+                    routeFeedbackScore(records[it.siteKey]) - (adPenalties[it.siteKey] ?: 0) * 15
+                }
                 .thenBy { records[it.siteKey]?.latencyMs ?: it.latencyMs ?: Int.MAX_VALUE }
         )
+    }
+
+    fun observeAdPenalizedSiteKeys(): Flow<Set<String>> =
+        prefs.adSitePenalties.map { it.keys }
+
+    suspend fun getAdPenalizedSiteKeys(): Set<String> =
+        prefs.getAdSitePenalties().keys
+
+    suspend fun recordAutoHlsAdHit(siteKey: String) {
+        prefs.recordAdSitePenalty(siteKey, delta = 1, minFloor = 1)
+    }
+
+    suspend fun markSiteHasHardAd(siteKey: String) {
+        prefs.recordAdSitePenalty(siteKey, delta = 5, minFloor = 5)
+    }
+
+    suspend fun clearAdSitePenalties() {
+        prefs.clearAdSitePenalties()
     }
 
     private fun routeTypeRank(type: RouteType): Int = when (type) {
@@ -1980,10 +2002,24 @@ class MediaRepository @Inject constructor(
         return result
     }
 
+    private val prewarmedHosts = ConcurrentHashMap<String, Long>()
+
     fun prewarmEpisode(route: PlayRoute, episode: Episode) {
         trendingBgScope.launch {
             runCatching {
-                resolvePlayUrl(route.siteKey, route.flag, episode.playUrl)
+                val resolved = resolvePlayUrl(route.siteKey, route.flag, episode.playUrl)
+                val url = resolved.url
+                if (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)) {
+                    val host = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull().orEmpty()
+                    val now = System.currentTimeMillis()
+                    val last = if (host.isNotBlank()) prewarmedHosts[host] ?: 0L else now
+                    if (host.isNotBlank() && now - last > 60_000L) {
+                        prewarmedHosts[host] = now
+                        val rb = okhttp3.Request.Builder().url(url).head()
+                        resolved.headers.forEach { (k, v) -> if (k.isNotBlank() && v.isNotBlank()) rb.header(k, v) }
+                        okHttpClient.newCall(rb.build()).execute().close()
+                    }
+                }
             }
         }
     }

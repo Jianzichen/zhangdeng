@@ -47,11 +47,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.reel.core.designsystem.theme.ReelColors
-import com.reel.tv.lan.LanPushEvent
-import androidx.compose.ui.platform.LocalContext
 import com.reel.tv.lan.QrBitmapGenerator
 import com.reel.tv.lan.TvLanAdminEntryPoint
-import com.reel.tv.lan.TvLanSyncServer
 import dagger.hilt.android.EntryPointAccessors
 import com.reel.tv.ui.components.TvActionButton
 import com.reel.tv.ui.components.TvFocusCard
@@ -78,19 +75,18 @@ fun TvSearchScreen(
     viewModel: TvSearchViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsState()
-    val appContext = LocalContext.current.applicationContext
-    val adminBridge = remember(appContext) {
+    val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val adminService = remember(appContext) {
         runCatching {
             EntryPointAccessors.fromApplication(appContext, TvLanAdminEntryPoint::class.java).adminService()
         }.getOrNull()
     }
-    val lanServer = remember(adminBridge) { TvLanSyncServer(adminBridge = adminBridge) }
     var lanUrl by remember { mutableStateOf<String?>(null) }
     val firstItemFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(enterContentTick) {
         if (enterContentTick > 0) {
-            repeat(5) {
+            repeat(8) {
                 delay(45L)
                 if (runCatching { firstItemFocusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
             }
@@ -104,16 +100,10 @@ fun TvSearchScreen(
         }
     }
 
-    DisposableEffect(Unit) {
-        lanUrl = lanServer.start()
-        onDispose { lanServer.stop() }
-    }
-
-    LaunchedEffect(lanServer) {
-        lanServer.events.collect { event ->
-            if (event is LanPushEvent.SearchQuery) {
-                viewModel.submitSearch(event.keyword)
-            }
+    // Reuse persistent singleton LAN server (zero port-9978 conflict & search queries arrive via LanSyncEngine!)
+    LaunchedEffect(adminService) {
+        lanUrl = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            adminService?.ensureServerStarted()
         }
     }
 

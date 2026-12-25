@@ -119,15 +119,18 @@ fun LiveScreen(
     LaunchedEffect(activeStreamUrl) {
         if (activeStreamUrl.isNotBlank()) {
             viewModel.setStatus(null)
-            playerInstance = controller.play(HeaderExtractor.extract(activeStreamUrl)) {
-                val backup = failover?.nextBackup()
-                if (backup != null) {
-                    viewModel.setStatus("当前流失效，自动切换备用流 ${failover?.currentStreamNumber()}/${failover?.totalStreams()}…")
-                    activeStreamUrl = backup
-                } else {
-                    viewModel.setStatus("该频道所有直播流均无法播放，请换台或检查直播源")
+            playerInstance = controller.play(
+                request = HeaderExtractor.extract(activeStreamUrl),
+                onError = {
+                    val backup = failover?.nextBackup()
+                    if (backup != null) {
+                        viewModel.setStatus("当前流失效，自动切换备用流 ${failover?.currentStreamNumber()}/${failover?.totalStreams()}…")
+                        activeStreamUrl = backup
+                    } else {
+                        viewModel.setStatus("该频道所有直播流均无法播放，请换台或检查直播源")
+                    }
                 }
-            }
+            )
         }
     }
 

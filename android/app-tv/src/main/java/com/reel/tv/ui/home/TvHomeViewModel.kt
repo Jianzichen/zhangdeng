@@ -121,13 +121,18 @@ class TvHomeViewModel @Inject constructor(
     }
 
     fun manualRefresh() {
+        if (refreshingFlow.value) return
         viewModelScope.launch {
             refreshingFlow.value = true
             lanStatus.value = "正在刷新首页片源与推荐..."
             repo.launchHomeRefreshInBackground(BuildConfig.TMDB_API_KEY, forceRestart = true)
-            kotlinx.coroutines.delay(1_500L)
+            kotlinx.coroutines.delay(1_400L)
             refreshingFlow.value = false
-            lanStatus.value = ""
+            lanStatus.value = "✓ 首页已刷新"
+            kotlinx.coroutines.delay(1_800L)
+            if (lanStatus.value == "✓ 首页已刷新") {
+                lanStatus.value = ""
+            }
         }
     }
 

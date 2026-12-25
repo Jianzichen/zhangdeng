@@ -68,6 +68,8 @@ data class SettingsUiState(
     val tmdbConfigured: Boolean = false,
     val enabledHomeSectionCount: Int = 9,
     val vodPrefetchEnabled: Boolean = true,
+    val hlsAdFilterEnabled: Boolean = true,
+    val adPenalizedSiteCount: Int = 0,
     val cacheSizeText: String = "0 MB",
     val checkingUpdate: Boolean = false,
     val downloadProgress: Int? = null,
@@ -93,13 +95,19 @@ class SettingsViewModel @Inject constructor(
 
     val state: StateFlow<SettingsUiState> = combine(
         combine(repository.observeSourceConfigs(), lanSyncEngine.uiState) { cfgs, sync -> cfgs to sync },
-        combine(prefs.tmdbApiKey, repository.observeHomeSectionPrefs(), prefs.vodPrefetchEnabled) { key, homePrefs, prefetch ->
-            Triple(key, homePrefs, prefetch)
+        combine(prefs.tmdbApiKey, repository.observeHomeSectionPrefs(), prefs.vodPrefetchEnabled, prefs.hlsAdFilterEnabled, prefs.adSitePenalties) { key, homePrefs, prefetch, adFilter, adPenalties ->
+            listOf(key, homePrefs, prefetch, adFilter, adPenalties.size)
         },
         _cacheSizeText,
         combine(_checkingUpdate, _availableUpdate, _downloadProgress) { checking, upd, prog -> Triple(checking, upd, prog) },
         combine(_updateStatusText, _message) { u, m -> u to m }
-    ) { (cfgs, syncState), (tmdbKey, homePrefs, prefetch), cacheText, (checking, upd, prog), (updateText, msg) ->
+    ) { (cfgs, syncState), prefList, cacheText, (checking, upd, prog), (updateText, msg) ->
+        val tmdbKey = prefList[0] as String
+        @Suppress("UNCHECKED_CAST")
+        val homePrefs = prefList[1] as List<com.reel.core.model.HomeSectionPref>
+        val prefetch = prefList[2] as Boolean
+        val adFilter = prefList[3] as Boolean
+        val adSiteCount = prefList[4] as Int
         val enabled = cfgs.filter { it.isActive }
         val activeSummary = when {
             enabled.isEmpty() -> "未导入"
@@ -117,6 +125,8 @@ class SettingsViewModel @Inject constructor(
             tmdbConfigured = tmdbKey.isNotBlank(),
             enabledHomeSectionCount = homePrefs.count { it.enabled },
             vodPrefetchEnabled = prefetch,
+            hlsAdFilterEnabled = adFilter,
+            adPenalizedSiteCount = adSiteCount,
             cacheSizeText = cacheText,
             checkingUpdate = checking,
             downloadProgress = prog,
@@ -211,6 +221,21 @@ class SettingsViewModel @Inject constructor(
             val next = !state.value.vodPrefetchEnabled
             prefs.setVodPrefetchEnabled(next)
             _message.value = if (next) "已开启晚高峰多线程分片预取（遇限流自动降级）" else "已关闭多线程分片预取"
+        }
+    }
+
+    fun toggleHlsAdFilter() {
+        viewModelScope.launch {
+            val next = !state.value.hlsAdFilterEnabled
+            prefs.setHlsAdFilterEnabled(next)
+            _message.value = if (next) "已开启智能过滤片源插播广告" else "已关闭智能过滤片源插播广告"
+        }
+    }
+
+    fun clearAdSitePenalties() {
+        viewModelScope.launch {
+            repository.clearAdSitePenalties()
+            _message.value = "已重置广告源降权名单"
         }
     }
 
@@ -352,6 +377,27 @@ fun SettingsScreen(
                         onToggle = { viewModel.toggleVodPrefetch() },
                         modifier = Modifier.lamplitStaggeredEntrance(6)
                     )
+                }
+                item {
+                    SettingsSwitchCard(
+                        icon = Icons.Default.Tune,
+                        title = "智能过滤片源插播广告",
+                        subtitle = "本地自动识别并剔除 m3u8 中途插入的赌博/贴片广告",
+                        checked = state.hlsAdFilterEnabled,
+                        onToggle = { viewModel.toggleHlsAdFilter() },
+                        modifier = Modifier.lamplitStaggeredEntrance(7)
+                    )
+                }
+                if (state.adPenalizedSiteCount > 0) {
+                    item {
+                        SettingsRowCard(
+                            icon = Icons.Default.Tune,
+                            title = "已降权广告源",
+                            detail = "${state.adPenalizedSiteCount} 个 · 点击重置",
+                            onClick = { viewModel.clearAdSitePenalties() },
+                            modifier = Modifier.lamplitStaggeredEntrance(7)
+                        )
+                    }
                 }
                 item {
                     SettingsRowCard(
