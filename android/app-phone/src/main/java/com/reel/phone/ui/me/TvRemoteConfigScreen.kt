@@ -328,10 +328,20 @@ fun TvRemoteConfigScreen(
     val context = androidx.compose.ui.platform.LocalContext.current
 
     val tvUrl = (connectState as? TvConnectState.Connected)?.url
-    val pairedTv = syncState.trustedPeers.firstOrNull {
-        it.deviceType == com.reel.core.data.sync.SyncDeviceType.TV
+    val onlinePairedTv = syncState.trustedPeers.firstOrNull {
+        it.deviceType == com.reel.core.data.sync.SyncDeviceType.TV && it.host.isNotBlank()
     }
+    val cachedPairedTv = syncState.knownFamilyPeers.firstOrNull {
+        it.deviceType == com.reel.core.data.sync.SyncDeviceType.TV && it.host.isNotBlank()
+    }
+    val pairedTv = onlinePairedTv ?: cachedPairedTv
     val effectiveTvTargetUrl = tvUrl ?: pairedTv?.let { "http://${it.host}:9978" }
+    val targetTvLabel = when {
+        tvUrl != null -> "已扫码连接 · ${tvUrl.removePrefix("http://").removePrefix("https://")}"
+        onlinePairedTv != null -> "${onlinePairedTv.deviceName} · ${onlinePairedTv.host}:9978"
+        cachedPairedTv != null -> "${cachedPairedTv.deviceName}（上次记录）· ${cachedPairedTv.host}:9978"
+        else -> null
+    }
     var manualInput by remember { mutableStateOf("") }
     var showSyncSheet by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
@@ -583,39 +593,50 @@ fun TvRemoteConfigScreen(
 
                 2 -> {
                     // Dedicated TV APK Download & Push Install Tab
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.TopCenter
                     ) {
-                        TvApkPushCard(
-                            state = apkPushState,
-                            tvTargetUrl = effectiveTvTargetUrl,
-                            onDownloadAndPush = { viewModel.downloadLatestTvApk(autoPushToUrl = effectiveTvTargetUrl) },
-                            onDownloadOnly = { viewModel.downloadLatestTvApk(autoPushToUrl = null) },
-                            onRepush = {
-                                val file = apkPushState.downloadedApkFile
-                                val target = effectiveTvTargetUrl
-                                if (file != null && target != null) viewModel.pushApkFileToTv(target, file)
-                            },
-                            onPickLocalApk = { apkPickerLauncher.launch("application/vnd.android.package-archive") }
-                        )
-                        Surface(
-                            color = ReelColors.Ink2,
-                            shape = RoundedCornerShape(16.dp),
-                            border = BorderStroke(1.dp, ReelColors.Line),
-                            modifier = Modifier.fillMaxWidth()
+                        Column(
+                            modifier = Modifier
+                                .widthIn(max = 620.dp)
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("安全校验说明", color = ReelColors.Paper, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    "• 手机端下载时强制校验 com.reel.tv 包名、签名证书与 SHA-256。\n• TV 端采用流式写入（32KB 缓冲），防止低内存电视盒子 OOM。",
-                                    color = ReelColors.Dim,
-                                    fontSize = 12.sp,
-                                    lineHeight = 19.sp
-                                )
+                            TvApkPushCard(
+                                state = apkPushState,
+                                tvTargetUrl = effectiveTvTargetUrl,
+                                targetTvLabel = targetTvLabel,
+                                onOpenConsoleOrScan = {
+                                    selectedMode = 0
+                                    launchScanner()
+                                },
+                                onDownloadAndPush = { viewModel.downloadLatestTvApk(autoPushToUrl = effectiveTvTargetUrl) },
+                                onDownloadOnly = { viewModel.downloadLatestTvApk(autoPushToUrl = null) },
+                                onRepush = {
+                                    val file = apkPushState.downloadedApkFile
+                                    val target = effectiveTvTargetUrl
+                                    if (file != null && target != null) viewModel.pushApkFileToTv(target, file)
+                                },
+                                onPickLocalApk = { apkPickerLauncher.launch("application/vnd.android.package-archive") }
+                            )
+                            Surface(
+                                color = ReelColors.Ink2,
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(1.dp, ReelColors.Line),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("安全校验说明", color = ReelColors.Paper, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        "• 手机端下载时强制校验 com.reel.tv 包名、签名证书与 SHA-256。\n• TV 端采用流式写入（32KB 缓冲），防止低内存电视盒子 OOM。",
+                                        color = ReelColors.Dim,
+                                        fontSize = 12.sp,
+                                        lineHeight = 19.sp
+                                    )
+                                }
                             }
                         }
                     }
@@ -625,13 +646,16 @@ fun TvRemoteConfigScreen(
                     // Tab 0: Clean QR Connect + Web Console
                     when (val cs = connectState) {
                         is TvConnectState.Idle -> {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.TopCenter
+                            ) {
                             Column(
                                 modifier = Modifier
+                                    .widthIn(max = 620.dp)
                                     .fillMaxSize()
                                     .verticalScroll(rememberScrollState())
-                                    .padding(horizontal = 16.dp, vertical = 14.dp)
-                                    .widthIn(max = 560.dp)
-                                    .align(Alignment.CenterHorizontally),
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
                                 verticalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
                                 Surface(
@@ -706,6 +730,7 @@ fun TvRemoteConfigScreen(
                                         }
                                     }
                                 }
+                            }
                             }
                         }
                         is TvConnectState.Connecting -> {
@@ -907,6 +932,8 @@ fun TvRemoteConfigScreen(
 private fun TvApkPushCard(
     state: TvApkPushState,
     tvTargetUrl: String?,
+    targetTvLabel: String?,
+    onOpenConsoleOrScan: () -> Unit,
     onDownloadAndPush: () -> Unit,
     onDownloadOnly: () -> Unit,
     onRepush: () -> Unit,
@@ -938,11 +965,53 @@ private fun TvApkPushCard(
                     CircularProgressIndicator(color = ReelColors.Lamp, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
                 }
             }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = if (targetTvLabel != null) "目标电视：$targetTvLabel" else "未检测到已配对电视，请先扫码连接",
+                    color = ReelColors.Dim,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    enabled = !state.isWorking,
+                    onClick = onOpenConsoleOrScan,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.heightIn(min = 28.dp)
+                ) {
+                    Text(
+                        if (targetTvLabel != null) "扫码换一台" else "扫码连接电视",
+                        color = ReelColors.Lamp,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
             if (state.stageText.isNotBlank()) {
                 Text(state.stageText, color = ReelColors.BodyText, fontSize = 12.sp, lineHeight = 17.sp)
             }
             state.errorText?.let { err ->
-                Text(err, color = ReelColors.LiveRed, fontSize = 12.sp, lineHeight = 17.sp)
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(err, color = ReelColors.LiveRed, fontSize = 12.sp, lineHeight = 17.sp)
+                    TextButton(
+                        enabled = !state.isWorking,
+                        onClick = onOpenConsoleOrScan,
+                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                        modifier = Modifier.heightIn(min = 28.dp)
+                    ) {
+                        Text(
+                            "扫码重连",
+                            color = ReelColors.Lamp,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
             }
             state.progressPct?.let { pct ->
                 LinearProgressIndicator(
@@ -957,12 +1026,18 @@ private fun TvApkPushCard(
                     Button(
                         enabled = !state.isWorking,
                         onClick = onDownloadAndPush,
-                        colors = ButtonDefaults.buttonColors(containerColor = ReelColors.Lamp, contentColor = ReelColors.LampInk),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ReelColors.Lamp,
+                            contentColor = ReelColors.LampInk,
+                            disabledContainerColor = ReelColors.Lamp.copy(alpha = 0.45f),
+                            disabledContentColor = ReelColors.LampInk.copy(alpha = 0.7f)
+                        ),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         shape = RoundedCornerShape(8.dp)
                     ) {
                         Text(
                             if (state.isWorking) "处理中…" else "下载并推送安装",
+                            color = if (state.isWorking) ReelColors.LampInk.copy(alpha = 0.7f) else ReelColors.LampInk,
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.Bold
                         )

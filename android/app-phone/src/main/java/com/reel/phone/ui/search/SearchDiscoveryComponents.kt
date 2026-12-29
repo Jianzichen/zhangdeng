@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -220,9 +222,11 @@ fun SearchHistorySection(
 fun GuessYouWantSection(
     items: List<SearchGuessItem>,
     onClickItem: (SearchGuessItem) -> Unit,
-    onRefresh: () -> Unit
+    onRefresh: () -> Unit,
+    columns: Int = 2
 ) {
     if (items.isEmpty()) return
+    val safeCols = columns.coerceAtLeast(1)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -246,12 +250,12 @@ fun GuessYouWantSection(
             }
         }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items.chunked(2).forEach { pair ->
+            items.chunked(safeCols).forEach { rowItems ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    pair.forEach { guess ->
+                    rowItems.forEach { guess ->
                         Surface(
                             color = ReelColors.Ink2,
                             shape = RoundedCornerShape(12.dp),
@@ -296,7 +300,7 @@ fun GuessYouWantSection(
                             }
                         }
                     }
-                    if (pair.size == 1) {
+                    repeat(safeCols - rowItems.size) {
                         Spacer(Modifier.weight(1f))
                     }
                 }
@@ -310,7 +314,8 @@ fun SearchHotBoardSection(
     tabs: List<SearchHotBoardTab>,
     selectedTabId: String,
     onSelectTab: (String) -> Unit,
-    onOpenFilm: (String) -> Unit
+    onOpenFilm: (String) -> Unit,
+    twoColumnItems: Boolean = false
 ) {
     if (tabs.isEmpty()) return
     val activeTab = tabs.firstOrNull { it.id == selectedTabId } ?: tabs.first()
@@ -355,106 +360,54 @@ fun SearchHotBoardSection(
             border = BorderStroke(1.dp, ReelColors.Lamp.copy(alpha = 0.22f)),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(vertical = 6.dp)) {
-                activeTab.items.forEachIndexed { index, item ->
-                    val rankColor = when (item.rank) {
-                        1 -> Color(0xFFF2B84B)
-                        2 -> Color(0xFFC5CDD6)
-                        3 -> Color(0xFFC9895B)
-                        else -> ReelColors.Faint
+            if (twoColumnItems && activeTab.items.size >= 4) {
+                val mid = (activeTab.items.size + 1) / 2
+                val leftItems = activeTab.items.subList(0, mid)
+                val rightItems = activeTab.items.subList(mid, activeTab.items.size)
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        leftItems.forEachIndexed { idx, item ->
+                            HotBoardRowItem(item = item, onOpenFilm = onOpenFilm)
+                            if (idx < leftItems.lastIndex) {
+                                HorizontalDivider(
+                                    color = ReelColors.Line.copy(alpha = 0.65f),
+                                    modifier = Modifier.padding(horizontal = 14.dp)
+                                )
+                            }
+                        }
                     }
-                    Row(
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onOpenFilm(item.media.id) }
-                            .padding(horizontal = 14.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier.width(24.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "${item.rank}",
-                                fontSize = if (item.rank <= 3) 16.sp else 14.sp,
-                                fontFamily = FontFamily.Serif,
-                                fontWeight = FontWeight.Bold,
-                                color = rankColor
-                            )
-                        }
-                        PosterImage(
-                            url = item.media.posterUrl,
-                            contentDescription = item.media.title,
-                            referer = item.media.posterReferer,
-                            modifier = Modifier
-                                .width(42.dp)
-                                .height(60.dp)
-                                .clip(RoundedCornerShape(7.dp))
-                        )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Text(
-                                text = item.media.title,
-                                fontFamily = FontFamily.Serif,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.5.sp,
-                                color = ReelColors.Paper,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (item.metaText.isNotBlank()) {
-                                Text(
-                                    text = item.metaText,
-                                    fontSize = 11.sp,
-                                    color = ReelColors.Dim,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                        if (item.scoreText.isNotBlank()) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Icon(Icons.Rounded.Star, contentDescription = null, tint = ReelColors.Lamp, modifier = Modifier.size(12.dp))
-                                Text(
-                                    text = item.scoreText,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = ReelColors.Lamp
-                                )
-                            }
-                        } else if (item.badge.isNotBlank()) {
-                            val badgeColor = when {
-                                item.badge.contains("爆") -> Color(0xFFE86A4A)
-                                item.badge.contains("新") -> Color(0xFF56A87A)
-                                else -> ReelColors.Lamp
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(badgeColor.copy(alpha = 0.16f))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = item.badge,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = badgeColor,
-                                    maxLines = 1
+                            .width(1.dp)
+                            .height((mid * 78).dp)
+                            .padding(vertical = 8.dp)
+                            .background(ReelColors.Line.copy(alpha = 0.65f))
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        rightItems.forEachIndexed { idx, item ->
+                            HotBoardRowItem(item = item, onOpenFilm = onOpenFilm)
+                            if (idx < rightItems.lastIndex) {
+                                HorizontalDivider(
+                                    color = ReelColors.Line.copy(alpha = 0.65f),
+                                    modifier = Modifier.padding(horizontal = 14.dp)
                                 )
                             }
                         }
                     }
-                    if (index < activeTab.items.lastIndex) {
-                        HorizontalDivider(
-                            color = ReelColors.Line.copy(alpha = 0.65f),
-                            modifier = Modifier.padding(horizontal = 14.dp)
-                        )
+                }
+            } else {
+                Column(modifier = Modifier.padding(vertical = 6.dp)) {
+                    activeTab.items.forEachIndexed { index, item ->
+                        HotBoardRowItem(item = item, onOpenFilm = onOpenFilm)
+                        if (index < activeTab.items.lastIndex) {
+                            HorizontalDivider(
+                                color = ReelColors.Line.copy(alpha = 0.65f),
+                                modifier = Modifier.padding(horizontal = 14.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -463,14 +416,116 @@ fun SearchHotBoardSection(
 }
 
 @Composable
+private fun HotBoardRowItem(
+    item: com.reel.core.model.SearchHotBoardItem,
+    onOpenFilm: (String) -> Unit
+) {
+    val rankColor = when (item.rank) {
+        1 -> Color(0xFFF2B84B)
+        2 -> Color(0xFFC5CDD6)
+        3 -> Color(0xFFC9895B)
+        else -> ReelColors.Faint
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onOpenFilm(item.media.id) }
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier.width(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "${item.rank}",
+                fontSize = if (item.rank <= 3) 16.sp else 14.sp,
+                fontFamily = FontFamily.Serif,
+                fontWeight = FontWeight.Bold,
+                color = rankColor
+            )
+        }
+        PosterImage(
+            url = item.media.posterUrl,
+            contentDescription = item.media.title,
+            referer = item.media.posterReferer,
+            modifier = Modifier
+                .width(42.dp)
+                .height(60.dp)
+                .clip(RoundedCornerShape(7.dp))
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = item.media.title,
+                fontFamily = FontFamily.Serif,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 14.5.sp,
+                color = ReelColors.Paper,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (item.metaText.isNotBlank()) {
+                Text(
+                    text = item.metaText,
+                    fontSize = 11.sp,
+                    color = ReelColors.Dim,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (item.scoreText.isNotBlank()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Icon(Icons.Rounded.Star, contentDescription = null, tint = ReelColors.Lamp, modifier = Modifier.size(12.dp))
+                Text(
+                    text = item.scoreText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = ReelColors.Lamp
+                )
+            }
+        } else if (item.badge.isNotBlank()) {
+            val badgeColor = when {
+                item.badge.contains("爆") -> Color(0xFFE86A4A)
+                item.badge.contains("新") -> Color(0xFF56A87A)
+                else -> ReelColors.Lamp
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(badgeColor.copy(alpha = 0.16f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = item.badge,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = badgeColor,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun SearchExploreGridSection(
     presets: List<SearchExplorePreset>,
-    onSelectPreset: (SearchExplorePreset) -> Unit
+    onSelectPreset: (SearchExplorePreset) -> Unit,
+    columns: Int = 2
 ) {
+    val safeCols = columns.coerceAtLeast(1)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("题材探索", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = ReelColors.Paper)
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            presets.chunked(2).forEach { pair ->
+            presets.chunked(safeCols).forEach { pair ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -520,7 +575,7 @@ fun SearchExploreGridSection(
                             }
                         }
                     }
-                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    repeat(safeCols - pair.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }
@@ -546,14 +601,15 @@ private fun presetIcon(id: String): ImageVector = when (id) {
 fun DirectSuggestionCard(
     suggestion: MediaRepository.SearchSuggestion,
     query: String,
-    onOpenFilm: (String) -> Unit
+    onOpenFilm: (String) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val mediaId = suggestion.mediaId ?: return
     Surface(
         color = ReelColors.Ink2,
         shape = RoundedCornerShape(14.dp),
         border = BorderStroke(1.dp, ReelColors.Lamp.copy(alpha = 0.3f)),
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .lamplitPressable(scaleDown = 0.98f) { onOpenFilm(mediaId) }
     ) {
@@ -655,19 +711,21 @@ fun KeywordSuggestionRow(
 fun HeroSearchResultCard(
     entry: SearchResultEntry,
     query: String,
-    onOpenFilm: (String) -> Unit
+    onOpenFilm: (String) -> Unit,
+    isWide: Boolean = false,
+    modifier: Modifier = Modifier
 ) {
     Surface(
         color = ReelColors.Ink2,
         shape = RoundedCornerShape(18.dp),
         border = BorderStroke(1.2.dp, ReelColors.Lamp.copy(alpha = 0.5f)),
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .lamplitPressable(scaleDown = 0.985f) { onOpenFilm(entry.id) }
     ) {
         Row(
             modifier = Modifier.padding(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (isWide) 18.dp else 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             PosterImage(
@@ -675,8 +733,8 @@ fun HeroSearchResultCard(
                 contentDescription = entry.title,
                 referer = entry.posterReferer,
                 modifier = Modifier
-                    .width(96.dp)
-                    .height(140.dp)
+                    .width(if (isWide) 112.dp else 96.dp)
+                    .height(if (isWide) 162.dp else 140.dp)
                     .clip(RoundedCornerShape(12.dp))
             )
             Column(
@@ -707,7 +765,7 @@ fun HeroSearchResultCard(
                     query = query,
                     fontFamily = FontFamily.Serif,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 19.sp,
+                    fontSize = if (isWide) 21.sp else 19.sp,
                     maxLines = 2
                 )
                 val meta = listOfNotNull(
@@ -723,7 +781,7 @@ fun HeroSearchResultCard(
                         text = entry.synopsis,
                         fontSize = 11.5.sp,
                         color = ReelColors.Dim.copy(alpha = 0.85f),
-                        maxLines = 2,
+                        maxLines = if (isWide) 3 else 2,
                         overflow = TextOverflow.Ellipsis,
                         lineHeight = 16.sp
                     )
@@ -762,71 +820,95 @@ fun HeroSearchResultCard(
 fun SearchResultCard(
     entry: SearchResultEntry,
     query: String,
-    onOpenFilm: (String) -> Unit
+    onOpenFilm: (String) -> Unit,
+    asCard: Boolean = false,
+    modifier: Modifier = Modifier
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .lamplitPressable(scaleDown = 0.985f) { onOpenFilm(entry.id) }
-            .padding(vertical = 11.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        PosterImage(
-            url = entry.posterUrl,
-            contentDescription = entry.title,
-            referer = entry.posterReferer,
+    val content: @Composable () -> Unit = {
+        Row(
             modifier = Modifier
-                .width(70.dp)
-                .height(100.dp)
-                .clip(RoundedCornerShape(10.dp))
-        )
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                HighlightedText(
-                    text = entry.title,
-                    query = query,
-                    fontFamily = FontFamily.Serif,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
-                    maxLines = 1,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                entry.rating?.takeIf { it > 0.0 }?.let { r ->
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Icon(Icons.Rounded.Star, contentDescription = null, tint = ReelColors.Lamp, modifier = Modifier.size(12.dp))
-                        Text(String.format(Locale.US, "%.1f", r), fontSize = 11.5.sp, color = ReelColors.Lamp, fontWeight = FontWeight.SemiBold)
+                .fillMaxWidth()
+                .then(
+                    if (asCard) Modifier.padding(10.dp)
+                    else Modifier
+                        .lamplitPressable(scaleDown = 0.985f) { onOpenFilm(entry.id) }
+                        .padding(vertical = 11.dp)
+                ),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            PosterImage(
+                url = entry.posterUrl,
+                contentDescription = entry.title,
+                referer = entry.posterReferer,
+                modifier = Modifier
+                    .width(if (asCard) 62.dp else 70.dp)
+                    .height(if (asCard) 90.dp else 100.dp)
+                    .clip(RoundedCornerShape(10.dp))
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    HighlightedText(
+                        text = entry.title,
+                        query = query,
+                        fontFamily = FontFamily.Serif,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = if (asCard) 14.5.sp else 16.sp,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    entry.rating?.takeIf { it > 0.0 }?.let { r ->
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Icon(Icons.Rounded.Star, contentDescription = null, tint = ReelColors.Lamp, modifier = Modifier.size(12.dp))
+                            Text(String.format(Locale.US, "%.1f", r), fontSize = 11.5.sp, color = ReelColors.Lamp, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
-            }
-            Text(
-                text = listOfNotNull(
-                    entry.year?.toString(),
-                    entry.filterTag,
-                    entry.remarks.takeIf(String::isNotBlank)
-                ).joinToString(" · "),
-                fontSize = 12.sp,
-                color = ReelColors.Dim,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (entry.synopsis.isNotBlank()) {
                 Text(
-                    text = entry.synopsis,
-                    fontSize = 11.5.sp,
-                    color = ReelColors.Dim.copy(alpha = 0.78f),
+                    text = listOfNotNull(
+                        entry.year?.toString(),
+                        entry.filterTag,
+                        entry.remarks.takeIf(String::isNotBlank)
+                    ).joinToString(" · "),
+                    fontSize = 12.sp,
+                    color = ReelColors.Dim,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (entry.synopsis.isNotBlank()) {
+                    Text(
+                        text = entry.synopsis,
+                        fontSize = 11.5.sp,
+                        color = ReelColors.Dim.copy(alpha = 0.78f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Text(
+                    text = if (entry.routeCount > 0) "${entry.routeCount} 条线路可播" else "点击匹配播放线路",
+                    fontSize = 11.5.sp,
+                    color = ReelColors.Lamp
+                )
             }
-            Text(
-                text = if (entry.routeCount > 0) "${entry.routeCount} 条线路可播" else "点击匹配播放线路",
-                fontSize = 11.5.sp,
-                color = ReelColors.Lamp
-            )
+        }
+    }
+    if (asCard) {
+        Surface(
+            color = ReelColors.Ink2,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, ReelColors.Line),
+            modifier = modifier
+                .fillMaxWidth()
+                .lamplitPressable(scaleDown = 0.985f) { onOpenFilm(entry.id) }
+        ) {
+            content()
+        }
+    } else {
+        Box(modifier = modifier.fillMaxWidth()) {
+            content()
         }
     }
 }
@@ -837,11 +919,14 @@ fun EmptySearchFallbackSection(
     fallbackQuery: String?,
     fallbackFilms: List<MediaItem>,
     onTryFallback: (String) -> Unit,
-    onOpenFilm: (String) -> Unit
+    onOpenFilm: (String) -> Unit,
+    columns: Int = 3
 ) {
+    val safeCols = columns.coerceAtLeast(2)
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 20.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -879,7 +964,7 @@ fun EmptySearchFallbackSection(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text("猜你可能想看", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = ReelColors.Paper)
-                fallbackFilms.take(6).chunked(3).forEach { rowItems ->
+                fallbackFilms.take(6).chunked(safeCols).forEach { rowItems ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -897,7 +982,6 @@ fun EmptySearchFallbackSection(
                                     referer = item.posterReferer,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(140.dp)
                                         .clip(RoundedCornerShape(10.dp))
                                 )
                                 Text(
@@ -909,7 +993,7 @@ fun EmptySearchFallbackSection(
                                 )
                             }
                         }
-                        repeat(3 - rowItems.size) { Spacer(Modifier.weight(1f)) }
+                        repeat(safeCols - rowItems.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
             }

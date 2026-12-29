@@ -179,10 +179,16 @@ fun MeScreen(
             )
         }
     ) { _ ->
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(ReelColors.Ink)
+            .background(ReelColors.Ink),
+        contentAlignment = Alignment.TopCenter
+    ) {
+    Column(
+        modifier = Modifier
+            .widthIn(max = 1040.dp)
+            .fillMaxSize()
             .statusBarsPadding()
     ) {
         // Top header aligned identically with Home, Library, and ShortDrama
@@ -648,6 +654,7 @@ fun MeScreen(
                 }
             }
         }
+    }
     }
     }
 

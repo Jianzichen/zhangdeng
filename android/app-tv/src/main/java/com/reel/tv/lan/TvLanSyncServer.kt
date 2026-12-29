@@ -46,6 +46,9 @@ class TvLanSyncServer(
     val boundPort: Int
         get() = serverSocket?.localPort ?: -1
 
+    val isRunning: Boolean
+        get() = serverSocket?.let { !it.isClosed && it.isBound } == true
+
     fun start(preferredPort: Int = 9978): String? {
         stop()
         val socket = runCatching {

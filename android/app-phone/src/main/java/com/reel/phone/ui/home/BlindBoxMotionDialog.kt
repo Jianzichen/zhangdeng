@@ -42,6 +42,10 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.LocalMovies
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -92,7 +96,7 @@ private enum class BlindBoxStage {
     REVEALED
 }
 
-private val ReelDecelEasing = CubicBezierEasing(0.10f, 0.88f, 0.20f, 1.0f)
+private val ReelDecelEasing = CubicBezierEasing(0.08f, 0.84f, 0.16f, 1.0f)
 
 @Composable
 fun BlindBoxMotionDialog(
@@ -105,7 +109,13 @@ fun BlindBoxMotionDialog(
     onWatchNow: (MediaItem) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val soundFx = remember(context) { BlindBoxSoundEffects(context) }
+    var soundEnabled by remember { mutableStateOf(true) }
+    DisposableEffect(soundFx) {
+        onDispose { soundFx.release() }
+    }
     var isRevealed by remember { mutableStateOf(false) }
     var lastHapticFrame by remember { mutableIntStateOf(-1) }
     val reelProgress = remember { Animatable(0f) }
@@ -134,15 +144,21 @@ fun BlindBoxMotionDialog(
         val targetIndex = reelFrames.lastIndex.toFloat()
         reelProgress.animateTo(
             targetValue = targetIndex,
-            animationSpec = tween(durationMillis = 1150, easing = ReelDecelEasing)
+            animationSpec = tween(durationMillis = 2400, easing = ReelDecelEasing)
         ) {
             val frameIdx = floor(value).toInt()
             if (frameIdx > lastHapticFrame && frameIdx < reelFrames.lastIndex) {
                 lastHapticFrame = frameIdx
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                if (soundEnabled && targetIndex > 0f) {
+                    soundFx.playTick(value / targetIndex)
+                }
             }
         }
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        if (soundEnabled) {
+            soundFx.playRevealChime()
+        }
         isRevealed = true
         haloProgress.animateTo(1f, animationSpec = tween(420, easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)))
     }
@@ -170,11 +186,16 @@ fun BlindBoxMotionDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Surface(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .widthIn(max = 420.dp),
+                .padding(horizontal = 20.dp),
+            contentAlignment = Alignment.Center
+        ) {
+        Surface(
+            modifier = Modifier
+                .widthIn(max = 460.dp)
+                .fillMaxWidth(),
             shape = RoundedCornerShape(24.dp),
             color = ReelColors.Ink2,
             border = BorderStroke(1.dp, ReelColors.Lamp.copy(alpha = 0.28f)),
@@ -225,13 +246,23 @@ fun BlindBoxMotionDialog(
                             )
                         }
                     }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "关闭",
-                            tint = ReelColors.Dim,
-                            modifier = Modifier.size(20.dp)
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { soundEnabled = !soundEnabled }, modifier = Modifier.size(32.dp)) {
+                            Icon(
+                                imageVector = if (soundEnabled) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
+                                contentDescription = if (soundEnabled) "关闭抽片音效" else "开启抽片音效",
+                                tint = if (soundEnabled) ReelColors.Lamp else ReelColors.Dim,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "关闭",
+                                tint = ReelColors.Dim,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
 
@@ -374,6 +405,7 @@ fun BlindBoxMotionDialog(
                     }
                 }
             }
+        }
         }
     }
 }
@@ -798,11 +830,11 @@ private fun buildReelFrames(result: BlindBoxDrawResult): List<MediaItem> {
     val base = result.reelPreview.ifEmpty { listOf(result.picked) }
     val filler = if (base.last().id == result.picked.id) base.dropLast(1) else base
     if (filler.isEmpty()) {
-        return List(11) { result.picked } + result.picked
+        return List(21) { result.picked } + result.picked
     }
     val frames = mutableListOf<MediaItem>()
     var idx = 0
-    while (frames.size < 11) {
+    while (frames.size < 21) {
         frames.add(filler[idx % filler.size])
         idx++
     }

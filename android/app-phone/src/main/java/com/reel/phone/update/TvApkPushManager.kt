@@ -119,6 +119,29 @@ class TvApkPushManager @Inject constructor(
                     ?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
             }.distinct()
         }
+
+        internal fun formatPushError(tvBaseUrl: String, err: Throwable): String {
+            val hostPort = tvBaseUrl.trim()
+                .removePrefix("http://")
+                .removePrefix("https://")
+                .substringBefore("/")
+                .ifBlank { tvBaseUrl.trim() }
+            val raw = err.message.orEmpty()
+            return when {
+                err is java.net.ConnectException ||
+                    raw.contains("Failed to connect", ignoreCase = true) ||
+                    raw.contains("Connection refused", ignoreCase = true) ->
+                    "无法连接电视（$hostPort）：请确认电视已打开掌灯 TV；若电视尚未升级到新版，请先在电视首页点右上角「扫码」启动接收服务，再点「重推已下载包」"
+                err is java.net.SocketTimeoutException ||
+                    raw.contains("timeout", ignoreCase = true) ->
+                    "连接电视超时（$hostPort）：请确认手机与电视在同一 Wi-Fi，且未开启 VPN 或访客网络隔离"
+                err is java.net.UnknownHostException ||
+                    err is java.net.NoRouteToHostException ||
+                    raw.contains("unreachable", ignoreCase = true) ->
+                    "无法访问电视地址（$hostPort）：电视 IP 可能已变更，请到「控制台」重新扫码连接"
+                else -> raw.takeIf(String::isNotBlank) ?: "推送失败，请检查局域网连接"
+            }
+        }
     }
 
     private val lanUploadClient: OkHttpClient by lazy {
@@ -241,13 +264,18 @@ class TvApkPushManager @Inject constructor(
                 .post(body)
                 .build()
             lanUploadClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful && resp.code == 404) {
+                    throw IllegalStateException("电视端当前版本过旧，暂不支持手机推送安装，请先在电视「设置 → 检查更新」升级一次")
+                }
                 val raw = resp.body?.string().orEmpty()
                 val json = runCatching { JSONObject(raw) }.getOrNull()
                 if (!resp.isSuccessful || json?.optBoolean("ok", false) != true) {
-                    error(json?.optString("error")?.ifBlank { "HTTP ${resp.code}" } ?: "推送失败（HTTP ${resp.code}）")
+                    throw IllegalStateException(json?.optString("error")?.ifBlank { "HTTP ${resp.code}" } ?: "推送失败（HTTP ${resp.code}）")
                 }
                 json.optString("message").ifBlank { "已推送到电视并调起安装界面" }
             }
+        }.recoverCatching { err ->
+            throw IllegalStateException(formatPushError(tvBaseUrl, err), err)
         }
     }
 }

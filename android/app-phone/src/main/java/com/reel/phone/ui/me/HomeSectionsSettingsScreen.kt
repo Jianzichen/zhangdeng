@@ -118,6 +118,7 @@ fun HomeSectionsSettingsScreen(
             modifier = Modifier
                 .weight(1f)
                 .widthIn(max = 720.dp)
+                .fillMaxWidth()
                 .align(Alignment.CenterHorizontally)
         ) {
             itemsIndexed(sections, key = { _, s -> s.id }) { idx, sec ->

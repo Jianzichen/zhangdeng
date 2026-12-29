@@ -158,6 +158,7 @@ fun CreateCustomListSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        sheetMaxWidth = 540.dp,
         containerColor = ReelColors.Ink2,
         contentColor = ReelColors.Paper
     ) {
@@ -322,6 +323,7 @@ fun AddFilmsToListSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        sheetMaxWidth = 540.dp,
         containerColor = ReelColors.Ink2,
         contentColor = ReelColors.Paper
     ) {
@@ -509,6 +511,7 @@ fun AddToCustomListSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        sheetMaxWidth = 540.dp,
         containerColor = ReelColors.Ink2,
         contentColor = ReelColors.Paper
     ) {

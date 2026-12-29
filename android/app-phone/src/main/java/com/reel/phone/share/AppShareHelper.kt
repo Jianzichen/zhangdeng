@@ -350,6 +350,7 @@ fun ShareAppBottomSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetMaxWidth = 540.dp,
         containerColor = ReelColors.Ink2,
         contentColor = ReelColors.Paper
     ) {

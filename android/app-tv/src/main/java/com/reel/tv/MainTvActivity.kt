@@ -53,6 +53,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.reel.core.data.MediaRepository
@@ -66,6 +67,7 @@ import com.reel.core.model.WatchHistory
 import com.reel.core.player.TvDeviceTier
 import com.reel.core.player.TvHardwareProfile
 import com.reel.core.source.spider.SpiderOverlaySilencer
+import com.reel.tv.lan.TvLanAdminService
 import com.reel.tv.player.TvVodPlayerActivity
 import com.reel.tv.ui.components.TvDestination
 import com.reel.tv.ui.components.TvGlobalSyncBanner
@@ -89,10 +91,14 @@ class MainTvActivity : ComponentActivity() {
     @Inject lateinit var prefs: ReelPreferences
     @Inject lateinit var lanSyncEngine: LanSyncEngine
     @Inject lateinit var repository: MediaRepository
+    @Inject lateinit var tvLanAdminService: TvLanAdminService
 
     override fun onStart() {
         super.onStart()
         lanSyncEngine.start(SyncDeviceType.TV)
+        lifecycleScope.launch(Dispatchers.IO) {
+            runCatching { tvLanAdminService.ensureServerStarted() }
+        }
     }
 
     override fun onResume() {
@@ -105,6 +111,7 @@ class MainTvActivity : ComponentActivity() {
         super.onDestroy()
         if (isFinishing) {
             lanSyncEngine.stop()
+            tvLanAdminService.stopServer()
         }
     }
 

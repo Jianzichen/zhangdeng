@@ -349,16 +349,37 @@ fun SearchScreen(
         if (state.searched && displayedResults.isEmpty()) SearchEngine.suggestQueryFallback(state.query) else null
     }
 
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(ReelColors.Ink)
             .statusBarsPadding()
     ) {
-        // Capsule Search Input Bar (no auto-popup keyboard so the Discovery Hub shines first)
+        val isMediumWide = maxWidth >= 600.dp
+        val isExpandedWide = maxWidth >= 840.dp
+        val resultCols = when {
+            maxWidth >= 960.dp -> 3
+            maxWidth >= 600.dp -> 2
+            else -> 1
+        }
+        val horizontalPad = if (isMediumWide) 28.dp else 20.dp
+
+        Column(
+            modifier = Modifier
+                .widthIn(max = 1120.dp)
+                .fillMaxSize()
+                .align(Alignment.TopCenter)
+        ) {
+        // Capsule Search Input Bar (centered and capped on wide screens)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = if (isMediumWide) 28.dp else 16.dp, vertical = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
         Row(
             modifier = Modifier
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .widthIn(max = 780.dp)
                 .fillMaxWidth()
                 .background(ReelColors.Ink2, RoundedCornerShape(24.dp))
                 .padding(horizontal = 4.dp),
@@ -395,13 +416,14 @@ fun SearchScreen(
                 Icon(Icons.Default.Search, contentDescription = "搜索", tint = ReelColors.Lamp)
             }
         }
+        }
 
         // Preset banner when browsing an Explore category card
         state.activeExplorePreset?.let { preset ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                    .padding(horizontal = horizontalPad, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -421,46 +443,93 @@ fun SearchScreen(
             }
         }
 
-        // Filter + Sort toolbars for Search Results and Explore Preset Views
+        // Filter + Sort toolbars (single aligned row on wide screens, stacked on compact phones)
         val showingListView = (state.searched || state.activeExplorePreset != null) && activeListRaw.isNotEmpty()
         if (showingListView) {
-            if (filterTabs.isNotEmpty()) {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(bottom = 8.dp)
+            if (isMediumWide) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = horizontalPad, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    items(filterTabs, key = { it }) { tag ->
-                        val count = if (tag == "全部") activeListRaw.size else activeListRaw.count { it.filterTag == tag }
-                        SourceChip(
-                            label = tag,
-                            detail = if (count > 0) "$count" else null,
-                            selected = state.activeFilter == tag,
-                            onClick = { viewModel.selectFilter(tag) }
-                        )
+                    if (filterTabs.isNotEmpty()) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            items(filterTabs, key = { it }) { tag ->
+                                val count = if (tag == "全部") activeListRaw.size else activeListRaw.count { it.filterTag == tag }
+                                SourceChip(
+                                    label = tag,
+                                    detail = if (count > 0) "$count" else null,
+                                    selected = state.activeFilter == tag,
+                                    onClick = { viewModel.selectFilter(tag) }
+                                )
+                            }
+                        }
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        SearchSortMode.entries.forEach { mode ->
+                            val selected = state.activeSort == mode
+                            Text(
+                                text = mode.label,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                color = if (selected) ReelColors.Lamp else ReelColors.Dim,
+                                modifier = Modifier
+                                    .background(
+                                        if (selected) ReelColors.Lamp.copy(alpha = 0.14f) else Color.Transparent,
+                                        RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable { viewModel.selectSort(mode) }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
                     }
                 }
-            }
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.padding(bottom = 8.dp)
-            ) {
-                items(SearchSortMode.entries, key = { it.name }) { mode ->
-                    val selected = state.activeSort == mode
-                    Text(
-                        text = mode.label,
-                        fontSize = 12.sp,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                        color = if (selected) ReelColors.Lamp else ReelColors.Dim,
-                        modifier = Modifier
-                            .background(
-                                if (selected) ReelColors.Lamp.copy(alpha = 0.14f) else Color.Transparent,
-                                RoundedCornerShape(10.dp)
+            } else {
+                if (filterTabs.isNotEmpty()) {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = horizontalPad),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    ) {
+                        items(filterTabs, key = { it }) { tag ->
+                            val count = if (tag == "全部") activeListRaw.size else activeListRaw.count { it.filterTag == tag }
+                            SourceChip(
+                                label = tag,
+                                detail = if (count > 0) "$count" else null,
+                                selected = state.activeFilter == tag,
+                                onClick = { viewModel.selectFilter(tag) }
                             )
-                            .clickable { viewModel.selectSort(mode) }
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
+                        }
+                    }
+                }
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = horizontalPad),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(bottom = 8.dp)
+                ) {
+                    items(SearchSortMode.entries, key = { it.name }) { mode ->
+                        val selected = state.activeSort == mode
+                        Text(
+                            text = mode.label,
+                            fontSize = 12.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                            color = if (selected) ReelColors.Lamp else ReelColors.Dim,
+                            modifier = Modifier
+                                .background(
+                                    if (selected) ReelColors.Lamp.copy(alpha = 0.14f) else Color.Transparent,
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .clickable { viewModel.selectSort(mode) }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
                 }
             }
         }
@@ -489,20 +558,42 @@ fun SearchScreen(
 
                 if (state.suggestions.isNotEmpty()) {
                     LazyColumn(
-                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                        contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .widthIn(max = 840.dp)
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .align(Alignment.CenterHorizontally)
                     ) {
                         if (directHits.isNotEmpty()) {
                             item {
                                 Text("最佳直达", fontSize = 12.sp, color = ReelColors.Dim, modifier = Modifier.padding(bottom = 2.dp))
                             }
-                            items(directHits, key = { "direct:${it.mediaId}" }) { hit ->
-                                DirectSuggestionCard(
-                                    suggestion = hit,
-                                    query = state.query,
-                                    onOpenFilm = onOpenFilm
-                                )
+                            if (isMediumWide && directHits.size == 2) {
+                                item(key = "direct_pair") {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        directHits.forEach { hit ->
+                                            DirectSuggestionCard(
+                                                suggestion = hit,
+                                                query = state.query,
+                                                onOpenFilm = onOpenFilm,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                items(directHits, key = { "direct:${it.mediaId}" }) { hit ->
+                                    DirectSuggestionCard(
+                                        suggestion = hit,
+                                        query = state.query,
+                                        onOpenFilm = onOpenFilm
+                                    )
+                                }
                             }
                         }
                         if (textSuggestions.isNotEmpty()) {
@@ -527,51 +618,103 @@ fun SearchScreen(
                 }
             }
 
-            // Empty / Discovery Hub State (4-section rich discovery layout)
+            // Empty / Discovery Hub State (responsive: 2-pane expanded Pad, balanced medium Pad, stacked Phone)
             !state.searched && state.activeExplorePreset == null -> {
+                val activeExplorePresets = if (scope == "short_drama") {
+                    SearchExplorePresets.SHORT_DRAMA
+                } else {
+                    SearchExplorePresets.ALL
+                }
                 LazyColumn(
-                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 36.dp),
+                    contentPadding = PaddingValues(start = horizontalPad, end = horizontalPad, top = 6.dp, bottom = 36.dp),
                     verticalArrangement = Arrangement.spacedBy(22.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    if (state.history.isNotEmpty()) {
+                    if (isExpandedWide) {
+                        item(key = "pad_two_pane_hub") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(24.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1.05f),
+                                    verticalArrangement = Arrangement.spacedBy(22.dp)
+                                ) {
+                                    if (state.history.isNotEmpty()) {
+                                        SearchHistorySection(
+                                            history = state.history,
+                                            onClickKeyword = submitAndHideKeyboard,
+                                            onRemoveKeyword = viewModel::removeHistoryItem,
+                                            onClearAll = viewModel::clearHistory
+                                        )
+                                    }
+                                    if (state.guessItems.isNotEmpty()) {
+                                        GuessYouWantSection(
+                                            items = state.guessItems,
+                                            onClickItem = { guess -> submitAndHideKeyboard(guess.keyword) },
+                                            onRefresh = viewModel::refreshGuessItems,
+                                            columns = 2
+                                        )
+                                    }
+                                    SearchExploreGridSection(
+                                        presets = activeExplorePresets,
+                                        onSelectPreset = viewModel::openExplorePreset,
+                                        columns = 2
+                                    )
+                                }
+                                if (state.hotBoards.isNotEmpty()) {
+                                    Column(modifier = Modifier.weight(0.95f)) {
+                                        SearchHotBoardSection(
+                                            tabs = state.hotBoards,
+                                            selectedTabId = state.selectedBoardId,
+                                            onSelectTab = viewModel::selectBoardTab,
+                                            onOpenFilm = onOpenFilm,
+                                            twoColumnItems = false
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        if (state.history.isNotEmpty()) {
+                            item {
+                                SearchHistorySection(
+                                    history = state.history,
+                                    onClickKeyword = submitAndHideKeyboard,
+                                    onRemoveKeyword = viewModel::removeHistoryItem,
+                                    onClearAll = viewModel::clearHistory
+                                )
+                            }
+                        }
+                        if (state.guessItems.isNotEmpty()) {
+                            item {
+                                GuessYouWantSection(
+                                    items = state.guessItems,
+                                    onClickItem = { guess -> submitAndHideKeyboard(guess.keyword) },
+                                    onRefresh = viewModel::refreshGuessItems,
+                                    columns = if (isMediumWide) 3 else 2
+                                )
+                            }
+                        }
+                        if (state.hotBoards.isNotEmpty()) {
+                            item {
+                                SearchHotBoardSection(
+                                    tabs = state.hotBoards,
+                                    selectedTabId = state.selectedBoardId,
+                                    onSelectTab = viewModel::selectBoardTab,
+                                    onOpenFilm = onOpenFilm,
+                                    twoColumnItems = isMediumWide
+                                )
+                            }
+                        }
                         item {
-                            SearchHistorySection(
-                                history = state.history,
-                                onClickKeyword = submitAndHideKeyboard,
-                                onRemoveKeyword = viewModel::removeHistoryItem,
-                                onClearAll = viewModel::clearHistory
+                            SearchExploreGridSection(
+                                presets = activeExplorePresets,
+                                onSelectPreset = viewModel::openExplorePreset,
+                                columns = if (isMediumWide) 3 else 2
                             )
                         }
-                    }
-                    if (state.guessItems.isNotEmpty()) {
-                        item {
-                            GuessYouWantSection(
-                                items = state.guessItems,
-                                onClickItem = { guess -> submitAndHideKeyboard(guess.keyword) },
-                                onRefresh = viewModel::refreshGuessItems
-                            )
-                        }
-                    }
-                    if (state.hotBoards.isNotEmpty()) {
-                        item {
-                            SearchHotBoardSection(
-                                tabs = state.hotBoards,
-                                selectedTabId = state.selectedBoardId,
-                                onSelectTab = viewModel::selectBoardTab,
-                                onOpenFilm = onOpenFilm
-                            )
-                        }
-                    }
-                    item {
-                        SearchExploreGridSection(
-                            presets = if (scope == "short_drama") {
-                                SearchExplorePresets.SHORT_DRAMA
-                            } else {
-                                SearchExplorePresets.ALL
-                            },
-                            onSelectPreset = viewModel::openExplorePreset
-                        )
                     }
                 }
             }
@@ -583,17 +726,26 @@ fun SearchScreen(
                         Text("当前题材暂无可播影片", color = ReelColors.Dim, fontSize = 14.sp)
                     }
                 } else {
-                    EmptySearchFallbackSection(
-                        query = state.query,
-                        fallbackQuery = fallbackQuery,
-                        fallbackFilms = fallbackFilms,
-                        onTryFallback = submitAndHideKeyboard,
-                        onOpenFilm = onOpenFilm
-                    )
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                        Box(modifier = Modifier.widthIn(max = 880.dp).fillMaxSize()) {
+                            EmptySearchFallbackSection(
+                                query = state.query,
+                                fallbackQuery = fallbackQuery,
+                                fallbackFilms = fallbackFilms,
+                                onTryFallback = submitAndHideKeyboard,
+                                onOpenFilm = onOpenFilm,
+                                columns = when {
+                                    isExpandedWide -> 6
+                                    isMediumWide -> 4
+                                    else -> 3
+                                }
+                            )
+                        }
+                    }
                 }
             }
 
-            // Rich Results List (Hero #1 card on strong match + standard rich cards)
+            // Rich Results List / Responsive 2-3 Column Card Grid on Pads
             else -> {
                 val showHero = state.activeExplorePreset == null &&
                     state.activeSort == SearchSortMode.RELEVANCE &&
@@ -602,8 +754,8 @@ fun SearchScreen(
                 val listEntries = if (showHero) displayedResults.drop(1) else displayedResults
 
                 LazyColumn(
-                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 32.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    contentPadding = PaddingValues(start = horizontalPad, end = horizontalPad, top = 6.dp, bottom = 32.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (resultCols >= 2) 12.dp else 4.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     item {
@@ -617,7 +769,7 @@ fun SearchScreen(
                             },
                             fontSize = 12.sp,
                             color = ReelColors.Dim,
-                            modifier = Modifier.padding(bottom = 8.dp)
+                            modifier = Modifier.padding(bottom = if (resultCols >= 2) 2.dp else 8.dp)
                         )
                     }
                     if (heroEntry != null) {
@@ -625,21 +777,49 @@ fun SearchScreen(
                             HeroSearchResultCard(
                                 entry = heroEntry,
                                 query = state.query,
-                                onOpenFilm = onOpenFilm
+                                onOpenFilm = onOpenFilm,
+                                isWide = isMediumWide,
+                                modifier = if (isMediumWide) Modifier.widthIn(max = 760.dp) else Modifier
                             )
-                            Spacer(Modifier.height(10.dp))
+                            if (resultCols == 1) Spacer(Modifier.height(10.dp))
                         }
                     }
-                    items(listEntries, key = { "${it.id}_${it.year}" }) { entry ->
-                        SearchResultCard(
-                            entry = entry,
-                            query = state.query,
-                            onOpenFilm = onOpenFilm
-                        )
-                        HorizontalDivider(color = ReelColors.Line)
+                    if (resultCols >= 2) {
+                        items(
+                            items = listEntries.chunked(resultCols),
+                            key = { row -> "grid:${row.joinToString("_") { "${it.id}_${it.year}" }}" }
+                        ) { rowEntries ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                rowEntries.forEach { entry ->
+                                    SearchResultCard(
+                                        entry = entry,
+                                        query = state.query,
+                                        onOpenFilm = onOpenFilm,
+                                        asCard = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                repeat(resultCols - rowEntries.size) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    } else {
+                        items(listEntries, key = { "${it.id}_${it.year}" }) { entry ->
+                            SearchResultCard(
+                                entry = entry,
+                                query = state.query,
+                                onOpenFilm = onOpenFilm
+                            )
+                            HorizontalDivider(color = ReelColors.Line)
+                        }
                     }
                 }
             }
+        }
         }
     }
 }

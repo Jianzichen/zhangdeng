@@ -122,9 +122,9 @@ fun DetailScreen(
         LazyColumn(
             state = listState,
             modifier = Modifier
-                .fillMaxHeight()
-                .fillMaxWidth()
                 .widthIn(max = 860.dp)
+                .fillMaxWidth()
+                .fillMaxHeight()
                 .navigationBarsPadding(),
             contentPadding = PaddingValues(bottom = 48.dp)
         ) {
@@ -598,8 +598,8 @@ fun DetailScreen(
         Row(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .fillMaxWidth()
                 .widthIn(max = 860.dp)
+                .fillMaxWidth()
                 .background(ReelColors.Ink.copy(alpha = topBarAlpha * 0.92f))
                 .statusBarsPadding()
                 .padding(horizontal = 8.dp, vertical = 6.dp),

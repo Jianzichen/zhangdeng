@@ -1,9 +1,14 @@
 package com.reel.phone.update
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 
 class TvApkPushManagerTest {
 
@@ -75,5 +80,23 @@ class TvApkPushManagerTest {
         assertEquals("0.2.1", rel!!.versionName)
         assertEquals("https://gh/tv.apk", rel.downloadUrl)
         assertEquals("TV更新说明", rel.releaseNotes)
+    }
+
+    @Test
+    fun `formatPushError translates network exceptions to actionable Chinese`() {
+        val url = "http://192.168.100.27:9978"
+
+        val connMsg = TvApkPushManager.formatPushError(url, ConnectException("Failed to connect to /192.168.100.27:9978"))
+        assertTrue(connMsg.contains("192.168.100.27:9978"))
+        assertTrue(connMsg.contains("扫码"))
+        assertFalse(connMsg.contains("Failed to connect"))
+
+        val timeoutMsg = TvApkPushManager.formatPushError(url, SocketTimeoutException("connect timed out"))
+        assertTrue(timeoutMsg.contains("192.168.100.27:9978"))
+        assertTrue(timeoutMsg.contains("超时"))
+
+        val hostMsg = TvApkPushManager.formatPushError(url, UnknownHostException("Unable to resolve host"))
+        assertTrue(hostMsg.contains("192.168.100.27:9978"))
+        assertTrue(hostMsg.contains("IP"))
     }
 }

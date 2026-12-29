@@ -585,13 +585,20 @@ fun SourcesScreen(
                     containerColor = ReelColors.Lamp,
                     contentColor = ReelColors.LampInk,
                     icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                    text = { Text("添加影视源", fontWeight = FontWeight.Bold) }
+                    text = { Text("添加影视源", color = ReelColors.LampInk, fontWeight = FontWeight.Bold) }
                 )
             }
         }
     ) { padding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(ReelColors.Ink)
+                .padding(padding),
+            contentAlignment = Alignment.TopCenter
+        ) {
         LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding),
+            modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
             contentPadding = PaddingValues(top = 8.dp, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -1110,12 +1117,14 @@ fun SourcesScreen(
                 }
             }
         }
+        }
     }
 
     // M3 Bottom Sheet: Add Source (keeps main page uncluttered)
     if (showAddSheet) {
         ModalBottomSheet(
             onDismissRequest = { showAddSheet = false },
+            sheetMaxWidth = 540.dp,
             containerColor = ReelColors.Ink2,
             contentColor = ReelColors.Paper
         ) {
@@ -1207,6 +1216,7 @@ fun SourcesScreen(
         }
         ModalBottomSheet(
             onDismissRequest = { showBatchShareSheet = false },
+            sheetMaxWidth = 540.dp,
             containerColor = ReelColors.Ink2,
             contentColor = ReelColors.Paper
         ) {
@@ -1387,6 +1397,7 @@ fun SourcesScreen(
         @OptIn(ExperimentalMaterial3Api::class)
         ModalBottomSheet(
             onDismissRequest = { pendingShareConfig = null },
+            sheetMaxWidth = 540.dp,
             containerColor = ReelColors.Ink2,
             contentColor = ReelColors.Paper
         ) {

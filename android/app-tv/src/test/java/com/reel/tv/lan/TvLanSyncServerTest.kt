@@ -11,6 +11,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -95,5 +96,12 @@ class TvLanSyncServerTest {
                 .build()
         ).execute()
         assertEquals(413, tooLarge.code)
+    }
+
+    @Test
+    fun isRunning_reflectsStartAndStopLifecycle() {
+        assertTrue(server.isRunning)
+        server.stop()
+        assertFalse(server.isRunning)
     }
 }

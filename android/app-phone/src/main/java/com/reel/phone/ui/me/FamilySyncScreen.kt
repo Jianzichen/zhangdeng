@@ -356,13 +356,19 @@ fun FamilySyncScreen(
             )
         }
     ) { padding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(ReelColors.Ink)
+                .padding(padding),
+            contentAlignment = Alignment.TopCenter
+        ) {
         LazyColumn(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
             modifier = Modifier
+                .widthIn(max = 760.dp)
                 .fillMaxSize()
-                .padding(padding)
-                .widthIn(max = 720.dp)
         ) {
             if (!backupOnly) {
                 // 1. Clean Hero Section (NO QR clutter, NO raw secret text on main screen)
@@ -689,12 +695,14 @@ fun FamilySyncScreen(
                 }
             }
         }
+        }
     }
 
     // Progressive Disclosure Bottom Sheet: QR Code, Family Code/Secret, Scan Other Group, Manual Join
     if (showQrSheet) {
         ModalBottomSheet(
             onDismissRequest = { showQrSheet = false },
+            sheetMaxWidth = 540.dp,
             containerColor = ReelColors.Ink2,
             contentColor = ReelColors.Paper
         ) {

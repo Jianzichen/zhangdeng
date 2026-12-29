@@ -93,13 +93,20 @@ class TvLanAdminService @Inject constructor(
             }
         }
         val currentIp = TvLanSyncServer.findLanIpv4Address() ?: "127.0.0.1"
-        val existingUrl = activeServerUrl
-        if (existingUrl != null && persistentServer.boundPort > 0 && existingUrl.contains("//$currentIp:")) {
-            return existingUrl
+        if (persistentServer.isRunning && persistentServer.boundPort > 0) {
+            val url = "http://$currentIp:${persistentServer.boundPort}"
+            activeServerUrl = url
+            return url
         }
         val started = persistentServer.start(preferredPort = 9978)
         activeServerUrl = started
         return started
+    }
+
+    @Synchronized
+    fun stopServer() {
+        persistentServer.stop()
+        activeServerUrl = null
     }
 
     fun clearLanStatus() {
@@ -322,10 +329,11 @@ class TvLanAdminService @Inject constructor(
             val launched = withContext(Dispatchers.Main) {
                 TvUpdateChecker.launchApkInstaller(appContext, finalFile)
             }
+            TvUpdateChecker.pendingAutoInstallPath = if (launched) null else finalFile.absolutePath
             if (launched) {
                 "电视已收到「$displayName」并调起安装界面，请在电视上按遥控确认安装"
             } else {
-                "安装包已传送到电视，请先在电视允许「安装未知应用」后重新推送"
+                "安装包已送到电视，请在电视授权「安装未知应用」后返回掌灯，将自动弹出安装界面"
             }
         }.onFailure { err ->
             runCatching { apkFile.delete() }

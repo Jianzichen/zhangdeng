@@ -86,8 +86,7 @@ val ReelTypography = Typography(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
         fontSize = 14.5.sp,
-        lineHeight = 26.sp,
-        color = ReelColors.BodyText
+        lineHeight = 26.sp
     ),
     bodyMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,

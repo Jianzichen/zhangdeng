@@ -24,8 +24,8 @@
 
 ## 下载安装
 
-- **手机 / 平板版最新 APK（v0.3.4）**：[zhangdeng-v0.3.4-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/v0.3.4/zhangdeng-v0.3.4-release.apk)（Android 8.0+）
-- **TV 大屏版最新 APK（v0.2.4）**：[zhangdeng-tv-v0.2.4-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/tv-v0.2.4/zhangdeng-tv-v0.2.4-release.apk)（Android 5.0+，兼容智能电视、4K 投影仪、蓝光机与机顶盒）
+- **手机 / 平板版最新 APK（v0.3.6）**：[zhangdeng-v0.3.6-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/v0.3.6/zhangdeng-v0.3.6-release.apk)（Android 8.0+）
+- **TV 大屏版最新 APK（v0.2.6）**：[zhangdeng-tv-v0.2.6-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/tv-v0.2.6/zhangdeng-tv-v0.2.6-release.apk)（Android 5.0+，兼容智能电视、4K 投影仪、蓝光机与机顶盒）
 - **全部历史版本与更新日志**：[GitHub Releases](https://github.com/Jianzichen/zhangdeng/releases)
 
 > 手机 / 平板端安装后可在 **「我的 → 右上角设置 → 关于 → 检查更新」** 一键检测新版本；TV 端可在 **「设置 → 缓存与更新 → 检查新版本」** 检测更新。
@@ -76,5 +76,5 @@ cd android
 ./gradlew :app-tv:assembleRelease
 ```
 输出 APK 分别位于：
-- 手机 / 平板版：`android/app-phone/build/outputs/apk/release/zhangdeng-v0.3.4-release.apk`
-- TV 大屏版：`android/app-tv/build/outputs/apk/release/zhangdeng-tv-v0.2.4-release.apk`
+- 手机 / 平板版：`android/app-phone/build/outputs/apk/release/zhangdeng-v0.3.6-release.apk`
+- TV 大屏版：`android/app-tv/build/outputs/apk/release/zhangdeng-tv-v0.2.6-release.apk`

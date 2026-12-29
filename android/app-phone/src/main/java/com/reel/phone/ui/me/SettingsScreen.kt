@@ -277,9 +277,9 @@ fun SettingsScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
                 modifier = Modifier
-                    .fillMaxHeight()
-                    .fillMaxWidth()
                     .widthIn(max = 720.dp)
+                    .fillMaxWidth()
+                    .fillMaxHeight()
             ) {
                 // Group 1: 内容与来源
                 item(key = "group_content") {

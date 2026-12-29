@@ -66,6 +66,7 @@ fun AppUpdateSheet(
             if (isDownloading) onBackgroundDownload() else onDismiss()
         },
         sheetState = sheetState,
+        sheetMaxWidth = 540.dp,
         containerColor = ReelColors.Ink2,
         contentColor = ReelColors.Paper
     ) {
