@@ -88,6 +88,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         syncPhonePortraitPolicy()
         lanSyncEngine.requestSilentSync()
+        updateChecker.tryResumePendingInstall(this)
     }
 
     override fun onDestroy() {
@@ -104,6 +105,17 @@ class MainActivity : ComponentActivity() {
     }
 
     private val pendingSharedImport = mutableStateOf<PendingSharedImport?>(null)
+    private val pendingWidgetAction = mutableStateOf<Pair<String, String?>?>(null)
+
+    private fun handleWidgetActionIntent(intent: Intent?) {
+        if (intent == null) return
+        val action = intent.getStringExtra(com.reel.phone.widget.ContinueWatchingWidgetProvider.EXTRA_WIDGET_ACTION)
+            ?.takeIf { it.isNotBlank() } ?: return
+        val mediaId = intent.getStringExtra(com.reel.phone.widget.ContinueWatchingWidgetProvider.EXTRA_WIDGET_MEDIA_ID)
+        intent.removeExtra(com.reel.phone.widget.ContinueWatchingWidgetProvider.EXTRA_WIDGET_ACTION)
+        intent.removeExtra(com.reel.phone.widget.ContinueWatchingWidgetProvider.EXTRA_WIDGET_MEDIA_ID)
+        pendingWidgetAction.value = action to mediaId
+    }
 
     private fun handleIncomingShareIntent(intent: Intent?) {
         if (intent == null || intent.action != Intent.ACTION_VIEW) return
@@ -146,11 +158,13 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIncomingShareIntent(intent)
+        handleWidgetActionIntent(intent)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         handleIncomingShareIntent(intent)
+        handleWidgetActionIntent(intent)
         syncPhonePortraitPolicy()
         // Always force dark transparent system bars regardless of device light/dark mode
         // Prevents Huawei/HarmonyOS, Xiaomi/HyperOS, OPPO, Vivo from drawing a white bottom bar
@@ -175,7 +189,7 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             ReelTheme {
-                var pendingUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+                val updateState by updateChecker.updateState.collectAsState()
                 val pendingInvite by lanSyncEngine.pendingIncomingInvite.collectAsState()
                 val syncBanner by lanSyncEngine.syncBannerEvent.collectAsState()
 
@@ -185,17 +199,11 @@ class MainActivity : ComponentActivity() {
                         repository.onSourcesSyncedFromPeer(BuildConfig.TMDB_API_KEY)
                     }
                 }
-                var downloadProgress by remember { mutableStateOf<Int?>(null) }
-                var downloadError by remember { mutableStateOf<String?>(null) }
-                var needsInstallPermission by remember { mutableStateOf(false) }
                 val updateScope = rememberCoroutineScope()
 
-                // Silent startup update check (once per cold launch, no spinner/error on failure)
+                // Silent startup update check (reused globally across Settings with 1-tap open)
                 LaunchedEffect(Unit) {
-                    val upd = updateChecker.checkLatest(BuildConfig.VERSION_NAME).getOrNull()
-                    if (upd != null) {
-                        pendingUpdate = upd
-                    }
+                    updateChecker.checkInBackground(this@MainActivity, BuildConfig.VERSION_NAME, userInitiated = false)
                 }
 
                 // Receive LAN playback handoff from another family device (Phone / Pad / TV)
@@ -256,12 +264,23 @@ class MainActivity : ComponentActivity() {
                 }
 
                 Box(Modifier.fillMaxSize()) {
-                    ReelNavHost()
+                    ReelNavHost(
+                        widgetAction = pendingWidgetAction.value,
+                        onConsumeWidgetAction = { pendingWidgetAction.value = null }
+                    )
                     FamilySyncGlobalBanner(
                         event = syncBanner,
                         onDismiss = lanSyncEngine::dismissSyncBanner,
                         modifier = Modifier.align(Alignment.TopCenter)
                     )
+                    if (updateState.isBackgroundDownloading && updateState.downloadProgress != null && updateState.availableUpdate != null) {
+                        com.reel.phone.update.BackgroundUpdateBanner(
+                            version = updateState.availableUpdate!!.latestVersion,
+                            progress = updateState.downloadProgress,
+                            onClick = updateChecker::openUpdateSheet,
+                            modifier = Modifier.align(Alignment.TopCenter)
+                        )
+                    }
                 }
 
                 pendingSharedImport.value?.let { shared ->
@@ -485,115 +504,14 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
-                pendingUpdate?.let { upd ->
-                    val isDownloading = downloadProgress != null
-                    AlertDialog(
-                        onDismissRequest = {
-                            if (!isDownloading) {
-                                pendingUpdate = null
-                                downloadError = null
-                                needsInstallPermission = false
-                            }
-                        },
-                        containerColor = ReelColors.Ink2,
-                        title = {
-                            Text(
-                                text = "发现新版本 v${upd.latestVersion}",
-                                fontFamily = FontFamily.Serif,
-                                fontWeight = FontWeight.Bold,
-                                color = ReelColors.Paper
-                            )
-                        },
-                        text = {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    text = "当前版本：v${BuildConfig.VERSION_NAME}",
-                                    fontSize = 12.5.sp,
-                                    color = ReelColors.Dim
-                                )
-                                if (upd.releaseNotes.isNotBlank()) {
-                                    Text(
-                                        text = upd.releaseNotes,
-                                        fontSize = 13.sp,
-                                        color = ReelColors.BodyText,
-                                        lineHeight = 19.sp
-                                    )
-                                }
-                                downloadProgress?.let { pct ->
-                                    LinearProgressIndicator(
-                                        progress = { (pct / 100f).coerceIn(0f, 1f) },
-                                        color = ReelColors.Lamp,
-                                        trackColor = ReelColors.Ink3,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    Text(
-                                        text = if (pct >= 100) "下载完成，正在调起系统安装…" else "应用内下载中 $pct%…",
-                                        fontSize = 12.sp,
-                                        color = ReelColors.Lamp
-                                    )
-                                }
-                                if (needsInstallPermission) {
-                                    Text(
-                                        text = "安装包已下载完成，请在系统设置中允许「安装未知应用」后返回，再点「立即安装」。",
-                                        fontSize = 12.sp,
-                                        color = ReelColors.Lamp
-                                    )
-                                }
-                                downloadError?.let { err ->
-                                    Text(
-                                        text = "下载失败：$err",
-                                        fontSize = 12.sp,
-                                        color = androidx.compose.ui.graphics.Color(0xFFE2614B)
-                                    )
-                                }
-                            }
-                        },
-                        confirmButton = {
-                            TextButton(
-                                enabled = !isDownloading,
-                                onClick = {
-                                    downloadError = null
-                                    needsInstallPermission = false
-                                    downloadProgress = 0
-                                    updateScope.launch {
-                                        updateChecker.downloadAndInstall(this@MainActivity, upd) { pct ->
-                                            downloadProgress = pct
-                                        }.onSuccess { launched ->
-                                            downloadProgress = null
-                                            if (launched) {
-                                                pendingUpdate = null
-                                            } else {
-                                                needsInstallPermission = true
-                                            }
-                                        }.onFailure { err ->
-                                            downloadProgress = null
-                                            downloadError = err.message ?: "网络异常"
-                                        }
-                                    }
-                                }
-                            ) {
-                                Text(
-                                    text = downloadProgress?.let { "下载中 $it%" }
-                                        ?: if (needsInstallPermission) "立即安装"
-                                        else if (downloadError != null) "重试下载"
-                                        else "立即更新",
-                                    color = ReelColors.Lamp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        },
-                        dismissButton = {
-                            TextButton(
-                                enabled = !isDownloading,
-                                onClick = {
-                                    pendingUpdate = null
-                                    downloadError = null
-                                    needsInstallPermission = false
-                                }
-                            ) {
-                                Text("暂不更新", color = ReelColors.Dim)
-                            }
-                        }
+                if (updateState.showSheet && updateState.availableUpdate != null) {
+                    com.reel.phone.update.AppUpdateSheet(
+                        currentVersion = BuildConfig.VERSION_NAME,
+                        state = updateState,
+                        onPrimaryAction = { updateChecker.startDownloadOrInstall(this@MainActivity) },
+                        onBackgroundDownload = updateChecker::moveDownloadToBackground,
+                        onSkipVersion = updateChecker::skipCurrentVersion,
+                        onDismiss = updateChecker::dismissSheet
                     )
                 }
             }

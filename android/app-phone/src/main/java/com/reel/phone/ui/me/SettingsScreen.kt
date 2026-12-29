@@ -89,10 +89,6 @@ class SettingsViewModel @Inject constructor(
     private val lanSyncEngine: LanSyncEngine
 ) : ViewModel() {
     private val _cacheSizeText = MutableStateFlow("计算中…")
-    private val _checkingUpdate = MutableStateFlow(false)
-    private val _downloadProgress = MutableStateFlow<Int?>(null)
-    private val _updateStatusText = MutableStateFlow<String?>(null)
-    private val _availableUpdate = MutableStateFlow<AppUpdateInfo?>(null)
     private val _message = MutableStateFlow<String?>(null)
 
     val state: StateFlow<SettingsUiState> = combine(
@@ -101,9 +97,9 @@ class SettingsViewModel @Inject constructor(
             listOf(key, homePrefs, prefetch, adFilter, adPenalties.size)
         },
         _cacheSizeText,
-        combine(_checkingUpdate, _availableUpdate, _downloadProgress) { checking, upd, prog -> Triple(checking, upd, prog) },
-        combine(_updateStatusText, _message) { u, m -> u to m }
-    ) { (cfgs, syncState), prefList, cacheText, (checking, upd, prog), (updateText, msg) ->
+        updateChecker.updateState,
+        _message
+    ) { (cfgs, syncState), prefList, cacheText, updState, msg ->
         val tmdbKey = prefList[0] as String
         @Suppress("UNCHECKED_CAST")
         val homePrefs = prefList[1] as List<com.reel.core.model.HomeSectionPref>
@@ -130,10 +126,10 @@ class SettingsViewModel @Inject constructor(
             hlsAdFilterEnabled = adFilter,
             adPenalizedSiteCount = adSiteCount,
             cacheSizeText = cacheText,
-            checkingUpdate = checking,
-            downloadProgress = prog,
-            updateStatusText = updateText,
-            availableUpdate = upd,
+            checkingUpdate = updState.checking,
+            downloadProgress = updState.downloadProgress,
+            updateStatusText = updState.statusMessage,
+            availableUpdate = updState.availableUpdate,
             message = msg
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SettingsUiState())
@@ -165,57 +161,16 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun checkForUpdate() {
-        if (_checkingUpdate.value) return
-        viewModelScope.launch {
-            _checkingUpdate.value = true
-            _availableUpdate.value = null
-            _updateStatusText.value = "正在从 GitHub 检查最新版本…"
-            val result = updateChecker.checkLatest(BuildConfig.VERSION_NAME)
-            _checkingUpdate.value = false
-            result.onSuccess { upd ->
-                if (upd != null) {
-                    _availableUpdate.value = upd
-                    _updateStatusText.value = "发现新版本 v${upd.latestVersion}"
-                } else {
-                    _updateStatusText.value = "当前已是最新版本（v${BuildConfig.VERSION_NAME}）"
-                }
-            }.onFailure { err ->
-                val detail = err.message?.take(40)?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
-                _updateStatusText.value = "检查更新失败（$detail），请稍后重试"
-            }
-        }
+    fun checkForUpdate(context: Context = appContext) {
+        updateChecker.checkInBackground(context, BuildConfig.VERSION_NAME, userInitiated = true)
     }
 
     fun downloadAndInstallUpdate(context: Context) {
-        val upd = _availableUpdate.value ?: return
-        if (_downloadProgress.value != null) return
-        viewModelScope.launch {
-            _downloadProgress.value = 0
-            _updateStatusText.value = "正在应用内下载 v${upd.latestVersion}…"
-            updateChecker.downloadAndInstall(context, upd) { pct ->
-                _downloadProgress.value = pct
-                _updateStatusText.value = if (pct >= 100) {
-                    "下载完成，正在调起系统安装…"
-                } else {
-                    "应用内下载中 $pct%…"
-                }
-            }.onSuccess { launched ->
-                _downloadProgress.value = null
-                if (!launched) {
-                    _updateStatusText.value = "安装包已就绪，请开启「允许安装未知应用」后返回再点立即更新"
-                }
-            }.onFailure { err ->
-                _downloadProgress.value = null
-                _updateStatusText.value = "下载失败：${err.message ?: "网络异常"}"
-            }
-        }
+        updateChecker.startDownloadOrInstall(context)
     }
 
     fun resetUpdateStatus() {
-        if (_downloadProgress.value != null) return
-        _updateStatusText.value = null
-        _availableUpdate.value = null
+        updateChecker.consumeStatusMessage()
     }
 
     fun toggleVodPrefetch() {
@@ -276,6 +231,11 @@ fun SettingsScreen(
     val uiScope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) { viewModel.refreshCacheSize() }
+    LaunchedEffect(state.availableUpdate) {
+        if (showAboutDialog && state.availableUpdate != null) {
+            showAboutDialog = false
+        }
+    }
     LaunchedEffect(state.message) {
         state.message?.let {
             snackbar.showSnackbar(it)
@@ -422,11 +382,20 @@ fun SettingsScreen(
                         SettingsGroupDivider()
                         SettingsRowCard(
                             icon = Icons.Default.Info,
-                            title = "关于与更新",
-                            detail = "v${BuildConfig.VERSION_NAME}",
+                            title = if (state.availableUpdate != null) "关于与更新" else "关于掌灯",
+                            detail = when {
+                                state.downloadProgress != null -> "下载中 ${state.downloadProgress}%"
+                                state.availableUpdate != null -> "新版本 v${state.availableUpdate!!.latestVersion}"
+                                state.checkingUpdate -> "检查中…"
+                                else -> "v${BuildConfig.VERSION_NAME}"
+                            },
                             onClick = {
-                                viewModel.resetUpdateStatus()
-                                showAboutDialog = true
+                                if (state.availableUpdate != null) {
+                                    // 1-tap straight to the global AppUpdateSheet!
+                                    viewModel.checkForUpdate(context)
+                                } else {
+                                    showAboutDialog = true
+                                }
                             }
                         )
                     }
@@ -502,7 +471,10 @@ fun SettingsScreen(
                 if (upd != null) {
                     TextButton(
                         enabled = !isDownloading,
-                        onClick = { viewModel.downloadAndInstallUpdate(context) }
+                        onClick = {
+                            showAboutDialog = false
+                            viewModel.checkForUpdate(context)
+                        }
                     ) {
                         Text(
                             text = state.downloadProgress?.let { "下载中 $it%" } ?: "立即更新 v${upd.latestVersion}",
@@ -512,7 +484,7 @@ fun SettingsScreen(
                     }
                 } else {
                     TextButton(
-                        onClick = { viewModel.checkForUpdate() },
+                        onClick = { viewModel.checkForUpdate(context) },
                         enabled = !state.checkingUpdate
                     ) {
                         Text(

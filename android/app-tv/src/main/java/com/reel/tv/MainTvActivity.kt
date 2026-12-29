@@ -98,6 +98,7 @@ class MainTvActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         lanSyncEngine.requestSilentSync()
+        com.reel.tv.update.TvUpdateChecker.tryResumePendingInstall(this)
     }
 
     override fun onDestroy() {

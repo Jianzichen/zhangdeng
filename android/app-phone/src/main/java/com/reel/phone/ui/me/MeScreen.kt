@@ -12,6 +12,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
@@ -131,8 +132,15 @@ class MeViewModel @Inject constructor(
         state.value.downloads.forEach { offlineCacheManager.deleteDownload(it.id) }
     }
 
-    fun createCustomList(name: String) {
-        viewModelScope.launch { repository.createCustomList(name) }
+    fun createCustomList(name: String, onCreated: ((Long) -> Unit)? = null) {
+        viewModelScope.launch {
+            val id = repository.createCustomList(name)
+            if (id > 0L) onCreated?.invoke(id)
+        }
+    }
+
+    fun renameCustomList(id: Long, newName: String) {
+        viewModelScope.launch { repository.renameCustomList(id, newName) }
     }
 
     fun deleteCustomList(id: Long) {
@@ -158,7 +166,7 @@ fun MeScreen(
     var confirmClearHistory by remember { mutableStateOf(false) }
     var showCreateListDialog by remember { mutableStateOf(false) }
     var pendingDeleteList by remember { mutableStateOf<CustomList?>(null) }
-    var newListName by remember { mutableStateOf("") }
+    var pendingRenameList by remember { mutableStateOf<CustomList?>(null) }
     var showShareSheet by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -405,7 +413,6 @@ fun MeScreen(
                         color = ReelColors.Lamp,
                         modifier = Modifier
                             .clickable {
-                                newListName = ""
                                 showCreateListDialog = true
                             }
                             .padding(vertical = 2.dp, horizontal = 4.dp)
@@ -432,16 +439,19 @@ fun MeScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable { onOpenCollection("list:${cl.id}") }
-                                        .padding(horizontal = 16.dp, vertical = 13.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(cl.name, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = ReelColors.Paper)
+                                    CustomListCollageCover(posters = cl.previewPosters, size = 50.dp)
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(cl.name, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = ReelColors.Paper, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text("${cl.itemCount} 部影片", fontSize = 11.5.sp, color = ReelColors.Dim)
                                     }
-                                    Icon(Icons.Default.ChevronRight, contentDescription = null, tint = ReelColors.Dim, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    IconButton(onClick = { pendingDeleteList = cl }, modifier = Modifier.size(32.dp)) {
+                                    IconButton(onClick = { pendingRenameList = cl }, modifier = Modifier.size(30.dp)) {
+                                        Icon(Icons.Default.Edit, contentDescription = "重命名片单", tint = ReelColors.Dim, modifier = Modifier.size(16.dp))
+                                    }
+                                    IconButton(onClick = { pendingDeleteList = cl }, modifier = Modifier.size(30.dp)) {
                                         Icon(Icons.Default.Close, contentDescription = "删除片单", tint = ReelColors.Faint, modifier = Modifier.size(16.dp))
                                     }
                                 }
@@ -659,35 +669,30 @@ fun MeScreen(
         )
     }
 
+    pendingRenameList?.let { cl ->
+        RenameCustomListDialog(
+            currentName = cl.name,
+            onConfirm = { newName ->
+                viewModel.renameCustomList(cl.id, newName)
+                pendingRenameList = null
+            },
+            onDismiss = { pendingRenameList = null }
+        )
+    }
+
     if (showCreateListDialog) {
-        AlertDialog(
-            onDismissRequest = { showCreateListDialog = false },
-            containerColor = ReelColors.Ink2,
-            title = { Text("新建私人片单", fontFamily = FontFamily.Serif, color = ReelColors.Paper) },
-            text = {
-                OutlinedTextField(
-                    value = newListName,
-                    onValueChange = { newListName = it },
-                    placeholder = { Text("例如：周末影单 / 给爸妈的剧单", color = ReelColors.Faint) },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = ReelColors.Paper,
-                        unfocusedTextColor = ReelColors.Paper,
-                        focusedBorderColor = ReelColors.Lamp,
-                        unfocusedBorderColor = ReelColors.Line
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
+        CreateCustomListSheet(
+            onCreateOnly = { name ->
+                viewModel.createCustomList(name)
+                showCreateListDialog = false
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (newListName.isNotBlank()) viewModel.createCustomList(newListName)
-                    showCreateListDialog = false
-                }) { Text("创建", color = ReelColors.Lamp, fontWeight = FontWeight.Bold) }
+            onCreateAndPick = { name ->
+                showCreateListDialog = false
+                viewModel.createCustomList(name) { newId ->
+                    onOpenCollection("list:$newId:pick")
+                }
             },
-            dismissButton = {
-                TextButton(onClick = { showCreateListDialog = false }) { Text("取消", color = ReelColors.Dim) }
-            }
+            onDismiss = { showCreateListDialog = false }
         )
     }
 

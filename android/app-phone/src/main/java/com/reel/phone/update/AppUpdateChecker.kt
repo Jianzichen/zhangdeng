@@ -8,7 +8,14 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.reel.core.data.update.MultiSourceApkDownloader
 import com.reel.core.database.prefs.ReelPreferences
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -28,6 +35,18 @@ data class AppUpdateInfo(
     val mirrors: List<String> = emptyList()
 )
 
+data class UpdateGlobalState(
+    val availableUpdate: AppUpdateInfo? = null,
+    val checking: Boolean = false,
+    val downloadProgress: Int? = null,
+    val isBackgroundDownloading: Boolean = false,
+    val showSheet: Boolean = false,
+    val downloadedApkPath: String? = null,
+    val pendingAutoInstallPath: String? = null,
+    val statusMessage: String? = null,
+    val errorMessage: String? = null
+)
+
 @Singleton
 class AppUpdateChecker @Inject constructor(
     private val okHttpClient: OkHttpClient,
@@ -39,6 +58,211 @@ class AppUpdateChecker @Inject constructor(
         private const val API_RELEASES_URL = "https://api.github.com/repos/$REPO/releases?per_page=15"
         private const val WEB_LATEST_URL = "https://github.com/$REPO/releases/latest"
         const val RELEASES_PAGE_URL = "https://github.com/$REPO/releases"
+    }
+
+    private val managerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val _updateState = MutableStateFlow(UpdateGlobalState())
+    val updateState: StateFlow<UpdateGlobalState> = _updateState.asStateFlow()
+
+    fun resolveCachedApkIfReady(context: Context, version: String): File? {
+        val f = File(context.cacheDir, "updates/zhangdeng-v$version-release.apk")
+        return f.takeIf { it.exists() && it.length() > 500_000L }
+    }
+
+    fun checkInBackground(
+        context: Context,
+        currentVersion: String,
+        userInitiated: Boolean = false
+    ) {
+        val cur = _updateState.value
+        if (userInitiated && cur.availableUpdate != null) {
+            val cached = resolveCachedApkIfReady(context, cur.availableUpdate.latestVersion)
+            _updateState.update {
+                it.copy(
+                    showSheet = true,
+                    isBackgroundDownloading = false,
+                    downloadedApkPath = cached?.absolutePath ?: it.downloadedApkPath,
+                    errorMessage = null
+                )
+            }
+            return
+        }
+        if (cur.checking) return
+        _updateState.update {
+            it.copy(
+                checking = true,
+                statusMessage = if (userInitiated) "正在检查最新版本…" else it.statusMessage,
+                errorMessage = null
+            )
+        }
+        val appCtx = context.applicationContext
+        managerScope.launch {
+            val result = checkLatest(currentVersion)
+            result.onSuccess { upd ->
+                if (upd != null) {
+                    val ignored = runCatching { prefs.getIgnoredUpdateVersion() }.getOrDefault("")
+                    val cached = resolveCachedApkIfReady(appCtx, upd.latestVersion)
+                    val shouldOpen = userInitiated || upd.latestVersion != ignored
+                    _updateState.update {
+                        it.copy(
+                            availableUpdate = upd,
+                            checking = false,
+                            downloadedApkPath = cached?.absolutePath,
+                            showSheet = shouldOpen,
+                            statusMessage = if (cached != null) "安装包已就绪，点击即可安装" else null,
+                            errorMessage = null
+                        )
+                    }
+                } else {
+                    _updateState.update {
+                        it.copy(
+                            availableUpdate = null,
+                            checking = false,
+                            statusMessage = if (userInitiated) "当前已是最新版本（v$currentVersion）" else null,
+                            errorMessage = null
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                val detail = err.message?.take(40)?.takeIf { it.isNotBlank() } ?: "网络异常"
+                _updateState.update {
+                    it.copy(
+                        checking = false,
+                        statusMessage = if (userInitiated) "检查更新失败（$detail）" else null
+                    )
+                }
+            }
+        }
+    }
+
+    fun startDownloadOrInstall(context: Context) {
+        val cur = _updateState.value
+        val upd = cur.availableUpdate ?: return
+        if (cur.downloadProgress != null) return
+        val appCtx = context.applicationContext
+
+        val readyFile = if (cur.errorMessage == null) resolveCachedApkIfReady(appCtx, upd.latestVersion) else null
+        if (readyFile != null) {
+            managerScope.launch(Dispatchers.Main) {
+                val launched = runCatching { launchApkInstaller(context, readyFile) }.getOrDefault(false)
+                if (launched) {
+                    _updateState.update {
+                        it.copy(
+                            showSheet = false,
+                            isBackgroundDownloading = false,
+                            pendingAutoInstallPath = null,
+                            statusMessage = null
+                        )
+                    }
+                } else {
+                    _updateState.update {
+                        it.copy(
+                            downloadedApkPath = readyFile.absolutePath,
+                            pendingAutoInstallPath = readyFile.absolutePath,
+                            showSheet = true,
+                            statusMessage = "请开启「允许安装未知应用」，返回后将自动继续安装"
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        _updateState.update {
+            it.copy(
+                downloadProgress = 0,
+                errorMessage = null,
+                statusMessage = null
+            )
+        }
+        managerScope.launch {
+            downloadAndInstall(appCtx, upd) { pct ->
+                _updateState.update { it.copy(downloadProgress = pct) }
+            }.onSuccess { launched ->
+                val apkFile = File(appCtx.cacheDir, "updates/zhangdeng-v${upd.latestVersion}-release.apk")
+                if (launched) {
+                    _updateState.update {
+                        it.copy(
+                            downloadProgress = null,
+                            isBackgroundDownloading = false,
+                            showSheet = false,
+                            downloadedApkPath = apkFile.absolutePath,
+                            pendingAutoInstallPath = null,
+                            statusMessage = null
+                        )
+                    }
+                } else {
+                    _updateState.update {
+                        it.copy(
+                            downloadProgress = null,
+                            isBackgroundDownloading = false,
+                            showSheet = true,
+                            downloadedApkPath = apkFile.absolutePath,
+                            pendingAutoInstallPath = apkFile.absolutePath,
+                            statusMessage = "安装包已下载完成，开启「允许安装未知应用」后返回将自动安装"
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                _updateState.update {
+                    it.copy(
+                        downloadProgress = null,
+                        isBackgroundDownloading = false,
+                        showSheet = true,
+                        errorMessage = err.message ?: "网络异常，请重试"
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Called from MainActivity.onResume(): if user just returned from granting
+     * "Install unknown apps" permission, immediately launch installer with 0 extra clicks!
+     */
+    fun tryResumePendingInstall(context: Context): Boolean {
+        val pendingPath = _updateState.value.pendingAutoInstallPath ?: return false
+        val canInstall = Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()
+        if (!canInstall) return false
+        val file = File(pendingPath)
+        if (!file.exists()) {
+            _updateState.update { it.copy(pendingAutoInstallPath = null) }
+            return false
+        }
+        _updateState.update {
+            it.copy(
+                pendingAutoInstallPath = null,
+                showSheet = false,
+                isBackgroundDownloading = false,
+                statusMessage = null
+            )
+        }
+        return runCatching { launchApkInstaller(context, file) }.getOrDefault(false)
+    }
+
+    fun moveDownloadToBackground() {
+        _updateState.update { it.copy(showSheet = false, isBackgroundDownloading = true) }
+    }
+
+    fun openUpdateSheet() {
+        _updateState.update { it.copy(showSheet = true, isBackgroundDownloading = false) }
+    }
+
+    fun dismissSheet() {
+        if (_updateState.value.downloadProgress != null) return
+        _updateState.update { it.copy(showSheet = false, errorMessage = null) }
+    }
+
+    fun skipCurrentVersion() {
+        val ver = _updateState.value.availableUpdate?.latestVersion ?: return
+        _updateState.update { it.copy(showSheet = false, errorMessage = null) }
+        managerScope.launch {
+            prefs.setIgnoredUpdateVersion(ver)
+        }
+    }
+
+    fun consumeStatusMessage() {
+        _updateState.update { it.copy(statusMessage = null) }
     }
 
     /**
@@ -99,7 +323,6 @@ class AppUpdateChecker @Inject constructor(
         val sha256 = obj.optString("sha256", "").trim().takeIf(String::isNotBlank)
         val mirrors = parseMirrorsArray(obj.optJSONArray("mirrors"))
         if (ver.isBlank() || dlUrl.isBlank()) error("Worker version.json 缺少必要字段")
-        // Never cross-install a TV APK on Phone/Pad
         if (tag.startsWith("tv-", ignoreCase = true) || dlUrl.contains("zhangdeng-tv-", ignoreCase = true)) {
             error("Worker 返回的是 TV 安装包，跳过并回退")
         }
@@ -164,9 +387,6 @@ class AppUpdateChecker @Inject constructor(
         }
     }
 
-    /**
-     * Bypasses api.github.com 60/hr IP rate limits by inspecting the 302 Location header.
-     */
     private fun fetchFromWebRedirect(currentVersion: String): AppUpdateInfo? {
         val noRedirectClient = okHttpClient.newBuilder()
             .followRedirects(false)
@@ -198,13 +418,6 @@ class AppUpdateChecker @Inject constructor(
         )
     }
 
-    /**
-     * Downloads the APK directly inside the app (with automatic domestic GitHub mirror fallback)
-     * and invokes Android's package installer via FileProvider without jumping to a browser.
-     *
-     * Returns `true` if the system package installer was launched directly, or `false` if the user
-     * was redirected to grant "Install unknown apps" permission first (APK stays cached locally).
-     */
     suspend fun downloadAndInstall(
         context: Context,
         info: AppUpdateInfo,
@@ -282,9 +495,6 @@ class AppUpdateChecker @Inject constructor(
         return null
     }
 
-    /**
-     * Semantic version comparison (e.g. "0.2.4" > "0.2.3").
-     */
     internal fun compareVersions(remote: String, current: String): Int {
         val rParts = remote.split('.').map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
         val cParts = current.split('.').map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }

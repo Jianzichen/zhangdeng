@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderOpen
@@ -406,6 +407,23 @@ class SourcesViewModel @Inject constructor(
             )
         }.filter { it.url.isNotBlank() || it.rawJson.isNotBlank() }
 
+    fun updateConfig(configId: String, newName: String, newUrl: String?) {
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true) }
+            runCatching { repository.updateSourceConfig(configId, newName, newUrl) }
+                .onSuccess { shouldRefreshHome ->
+                    val trimmed = newName.trim()
+                    _state.update { it.copy(busy = false, message = "已更新「$trimmed」") }
+                    if (shouldRefreshHome) {
+                        repository.launchHomeRefreshInBackground(BuildConfig.TMDB_API_KEY, forceRestart = true)
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(busy = false, message = "保存失败：${err.message ?: "请检查名称或地址"}") }
+                }
+        }
+    }
+
     fun consumeMessage() {
         _state.update { it.copy(message = null) }
     }
@@ -439,6 +457,7 @@ fun SourcesScreen(
     var tmdbImg by remember(state.tmdbImageUrl) { mutableStateOf(state.tmdbImageUrl) }
     var tmdbKey by remember(state.tmdbApiKey) { mutableStateOf(state.tmdbApiKey) }
     var pendingDelete by remember { mutableStateOf<SourceConfig?>(null) }
+    var pendingEditConfig by remember { mutableStateOf<SourceConfig?>(null) }
     var siteFilter by remember { mutableStateOf("全部") }
 
     // Smart clipboard bundle / single shared source / URL detection
@@ -890,6 +909,12 @@ fun SourcesScreen(
                                         modifier = Modifier.weight(1f)
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        IconButton(
+                                            onClick = { pendingEditConfig = cfg },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(Icons.Default.Edit, contentDescription = "编辑源", tint = ReelColors.Dim, modifier = Modifier.size(17.dp))
+                                        }
                                         IconButton(
                                             onClick = {
                                                 pendingShareConfig = cfg
@@ -1462,6 +1487,73 @@ fun SourcesScreen(
                 Spacer(Modifier.height(10.dp))
             }
         }
+    }
+
+    pendingEditConfig?.let { cfg ->
+        val isHttp = cfg.url.startsWith("http://", ignoreCase = true) || cfg.url.startsWith("https://", ignoreCase = true)
+        var editName by remember(cfg.id) { mutableStateOf(cfg.name) }
+        var editUrl by remember(cfg.id) { mutableStateOf(cfg.url) }
+        AlertDialog(
+            onDismissRequest = { pendingEditConfig = null },
+            containerColor = ReelColors.Ink2,
+            title = {
+                Text(
+                    "编辑影视源",
+                    fontFamily = FontFamily.Serif,
+                    fontWeight = FontWeight.Bold,
+                    color = ReelColors.Paper
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = editName,
+                        onValueChange = { editName = it },
+                        label = { Text("源名称") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (isHttp) {
+                        OutlinedTextField(
+                            value = editUrl,
+                            onValueChange = { editUrl = it },
+                            label = { Text("源地址") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            "仅改名称会立即生效并同步；修改地址后会自动重新拉取并解析配置。",
+                            fontSize = 11.5.sp,
+                            color = ReelColors.Dim,
+                            lineHeight = 17.sp
+                        )
+                    } else {
+                        Text(
+                            "本地配置（${cfg.url}），仅支持修改名称。",
+                            fontSize = 11.5.sp,
+                            color = ReelColors.Dim,
+                            lineHeight = 17.sp
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = editName.trim().isNotBlank() && (!isHttp || editUrl.trim().isNotBlank()) && !state.busy,
+                    onClick = {
+                        viewModel.updateConfig(cfg.id, editName, if (isHttp) editUrl else null)
+                        pendingEditConfig = null
+                    }
+                ) {
+                    Text("保存", color = ReelColors.Lamp, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingEditConfig = null }) {
+                    Text("取消", color = ReelColors.Dim)
+                }
+            }
+        )
     }
 
     pendingDelete?.let { cfg ->

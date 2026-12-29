@@ -21,7 +21,11 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -56,8 +60,33 @@ private enum class TopTab(val route: String, val label: String, val icon: ImageV
 }
 
 @Composable
-fun ReelNavHost() {
+fun ReelNavHost(
+    widgetAction: Pair<String, String?>? = null,
+    onConsumeWidgetAction: () -> Unit = {}
+) {
     val navController = rememberNavController()
+    var openBlindBoxTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(widgetAction) {
+        val (action, mediaId) = widgetAction ?: return@LaunchedEffect
+        when (action) {
+            com.reel.phone.widget.ContinueWatchingWidgetProvider.ACTION_OPEN_SEARCH -> {
+                navController.navigate("search/home") { launchSingleTop = true }
+            }
+            com.reel.phone.widget.ContinueWatchingWidgetProvider.ACTION_OPEN_DETAIL -> {
+                if (!mediaId.isNullOrBlank()) {
+                    navController.navigate("detail/${Uri.encode(mediaId)}")
+                }
+            }
+            com.reel.phone.widget.ContinueWatchingWidgetProvider.ACTION_OPEN_BLIND_BOX -> {
+                navController.navigate(TopTab.HOME.route) {
+                    popUpTo(TopTab.HOME.route) { inclusive = false }
+                    launchSingleTop = true
+                }
+                openBlindBoxTick++
+            }
+        }
+        onConsumeWidgetAction()
+    }
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val isWideScreen = configuration.screenWidthDp >= 600
@@ -209,6 +238,7 @@ fun ReelNavHost() {
             ) {
                 composable(TopTab.HOME.route) {
                     HomeScreen(
+                        openBlindBoxTick = openBlindBoxTick,
                         onOpenFilm = { id -> navController.navigate("detail/${Uri.encode(id)}") },
                         onOpenSearch = { navController.navigate("search/home") },
                         onOpenSources = { navController.navigate("sources") },

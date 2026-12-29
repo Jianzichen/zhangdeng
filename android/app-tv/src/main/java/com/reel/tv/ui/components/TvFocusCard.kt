@@ -142,7 +142,8 @@ fun TvFilmPosterImage(
     targetWidth: Int = 540,
     targetHeight: Int = 810,
     upgradeToHd: Boolean = true,
-    alignment: Alignment = Alignment.Center
+    alignment: Alignment = Alignment.Center,
+    onAllFailed: (() -> Unit)? = null
 ) {
     val chain = remember(url, fallbackUrl, upgradeToHd, targetWidth, targetHeight) {
         val primary = if (upgradeToHd) PosterUrlUpgrader.fallbackChain(url, isBackdrop = targetWidth > targetHeight)
@@ -154,6 +155,11 @@ fun TvFilmPosterImage(
     var attemptIdx by remember(url, fallbackUrl) { mutableStateOf(0) }
     val activeUrl = chain.getOrNull(attemptIdx)
     val req = rememberTvImageRequest(activeUrl, referer, targetWidth, targetHeight, upgradeToHd = false)
+    LaunchedEffect(url, fallbackUrl, attemptIdx) {
+        if (onAllFailed != null && (chain.isEmpty() || attemptIdx >= chain.size)) {
+            onAllFailed()
+        }
+    }
 
     Box(
         modifier = modifier.background(

@@ -55,6 +55,8 @@ import androidx.lifecycle.viewModelScope
 import com.reel.core.data.MediaRepository
 import com.reel.core.designsystem.component.*
 import com.reel.core.designsystem.theme.ReelColors
+import com.reel.core.model.BlindBoxDrawResult
+import com.reel.core.model.BlindBoxMoods
 import com.reel.core.model.HomeSectionDefaults
 import com.reel.core.model.HomeSectionPref
 import com.reel.core.model.HomeSections
@@ -64,6 +66,9 @@ import com.reel.phone.BuildConfig
 import com.reel.phone.ui.motion.LamplitMotion
 import com.reel.phone.ui.motion.lamplitPressable
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import android.content.Context
+import com.reel.phone.widget.ContinueWatchingWidgetProvider
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -78,26 +83,51 @@ data class HomeUiState(
     val continueWatching: List<WatchHistory> = emptyList(),
     val globalTrending: List<MediaItem> = emptyList(),
     val globalTrendingSource: String = "TMDB",
-    val blindBoxItem: MediaItem? = null,
-    val blindBoxMood: String = "随机盲盒"
+    val blindBoxOpen: Boolean = false,
+    val blindBoxMood: String = BlindBoxMoods.SMART,
+    val blindBoxResult: BlindBoxDrawResult? = null,
+    val blindBoxDrawNonce: Int = 0,
+    val blindBoxLoading: Boolean = false
 )
 
 @HiltViewModel
 class HomeViewModel @Inject constructor(
-    private val repository: MediaRepository
+    private val repository: MediaRepository,
+    @ApplicationContext private val appContext: Context
 ) : ViewModel() {
     private val _state = MutableStateFlow(HomeUiState())
     val state: StateFlow<HomeUiState> = _state.asStateFlow()
     private var refreshRunning = false
     private var lastRefreshAtMs = 0L
+    private val blindBoxExcludedIds = LinkedHashSet<String>()
+
+    private fun syncDesktopWidgets() {
+        val current = _state.value
+        val sections = current.sections
+        val fallback = sections.hotDramas.firstOrNull()?.media
+            ?: sections.hotMovies.firstOrNull()?.media
+            ?: sections.hotList.firstOrNull()
+            ?: sections.categoryChannels.firstOrNull()?.items?.firstOrNull()
+        runCatching {
+            ContinueWatchingWidgetProvider.syncFromHome(
+                context = appContext,
+                continueWatching = current.continueWatching,
+                featuredFallback = fallback
+            )
+        }
+    }
 
     init {
         viewModelScope.launch {
-            repository.repairMissingHistoryPosters()
+            repository.repairMissingHistoryPosters(BuildConfig.TMDB_API_KEY)
         }
         viewModelScope.launch {
             repository.observeContinueWatching().collect { list ->
                 _state.update { it.copy(continueWatching = list) }
+                syncDesktopWidgets()
+                if (list.any { it.posterUrl.isNullOrBlank() && it.backdropUrl.isNullOrBlank() }) {
+                    launch { repository.repairMissingHistoryPosters(BuildConfig.TMDB_API_KEY) }
+                }
                 // Silently prewarm the top 3 Continue Watching items so tapping them starts instantaneously
                 list.take(3).forEach { repository.prewarmMediaForPlayback(it.mediaId) }
             }
@@ -119,6 +149,7 @@ class HomeViewModel @Inject constructor(
             repository.observeHomeSections().collect { sections ->
                 val prevConfigId = _state.value.sections.activeConfigId
                 _state.update { it.copy(sectionsLoaded = true, sections = sections) }
+                syncDesktopWidgets()
                 if (sections.hasSource && sections.activeConfigId != null && sections.activeConfigId != prevConfigId) {
                     refreshInBackground(manualRefresh = prevConfigId != null)
                 }
@@ -132,15 +163,60 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    fun pickBlindBox(mood: String = _state.value.blindBoxMood) {
+    fun repairBrokenHistoryCover(mediaId: String, brokenUrl: String?) {
         viewModelScope.launch {
-            val picked = repository.pickBlindBox(mood)
-            _state.update { it.copy(blindBoxItem = picked, blindBoxMood = mood) }
+            repository.repairBrokenHistoryPoster(mediaId, brokenUrl, BuildConfig.TMDB_API_KEY)
+        }
+    }
+
+    fun openBlindBox() {
+        blindBoxExcludedIds.clear()
+        _state.update {
+            it.copy(
+                blindBoxOpen = true,
+                blindBoxResult = null,
+                blindBoxLoading = false
+            )
+        }
+    }
+
+    fun selectBlindBoxMood(mood: String) {
+        val alreadyDrawn = _state.value.blindBoxResult != null
+        _state.update { it.copy(blindBoxMood = mood) }
+        if (alreadyDrawn) {
+            drawBlindBox(mood)
+        }
+    }
+
+    fun drawBlindBox(mood: String = _state.value.blindBoxMood) {
+        _state.update { it.copy(blindBoxOpen = true, blindBoxMood = mood, blindBoxLoading = true) }
+        viewModelScope.launch {
+            val res = repository.drawBlindBox(mood = mood, excludedIds = blindBoxExcludedIds.toSet())
+            if (res != null) {
+                if (blindBoxExcludedIds.size >= 30) {
+                    blindBoxExcludedIds.clear()
+                }
+                blindBoxExcludedIds.add(res.picked.id)
+            }
+            _state.update {
+                it.copy(
+                    blindBoxResult = res,
+                    blindBoxDrawNonce = if (res != null) it.blindBoxDrawNonce + 1 else it.blindBoxDrawNonce,
+                    blindBoxLoading = false
+                )
+            }
         }
     }
 
     fun dismissBlindBox() {
-        _state.update { it.copy(blindBoxItem = null) }
+        blindBoxExcludedIds.clear()
+        _state.update {
+            it.copy(
+                blindBoxOpen = false,
+                blindBoxResult = null,
+                blindBoxLoading = false
+            )
+        }
     }
 
     fun refreshIfStale() {
@@ -185,6 +261,7 @@ class HomeViewModel @Inject constructor(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
+    openBlindBoxTick: Int = 0,
     onOpenFilm: (String) -> Unit,
     onOpenSearch: () -> Unit,
     onOpenSources: () -> Unit,
@@ -192,6 +269,9 @@ fun HomeScreen(
     onResumeHistory: (WatchHistory) -> Unit,
     viewModel: HomeViewModel = hiltViewModel()
 ) {
+    LaunchedEffect(openBlindBoxTick) {
+        if (openBlindBoxTick > 0) viewModel.openBlindBox()
+    }
     val state by viewModel.state.collectAsState()
     val sections = state.sections
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -277,58 +357,19 @@ fun HomeScreen(
 
     val pullState = rememberPullToRefreshState()
 
-    state.blindBoxItem?.let { picked ->
-        val moods = listOf("随机盲盒", "下饭神剧", "高分悬疑", "轻松喜剧", "高分电影")
-        AlertDialog(
-            onDismissRequest = viewModel::dismissBlindBox,
-            containerColor = ReelColors.Ink2,
-            title = {
-                Text("掌灯抽片 · 盲盒推荐", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, color = ReelColors.Paper)
+    if (state.blindBoxOpen) {
+        BlindBoxMotionDialog(
+            selectedMood = state.blindBoxMood,
+            result = state.blindBoxResult,
+            drawNonce = state.blindBoxDrawNonce,
+            isLoading = state.blindBoxLoading,
+            onSelectMood = viewModel::selectBlindBoxMood,
+            onStartDraw = viewModel::drawBlindBox,
+            onWatchNow = { picked ->
+                viewModel.dismissBlindBox()
+                onOpenFilm(picked.id)
             },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(moods) { m ->
-                            SourceChip(
-                                label = m,
-                                selected = m == state.blindBoxMood,
-                                onClick = { viewModel.pickBlindBox(m) }
-                            )
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        PosterImage(
-                            url = picked.posterUrl,
-                            contentDescription = picked.title,
-                            referer = picked.posterReferer,
-                            modifier = Modifier.width(88.dp)
-                        )
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(picked.title, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = 17.sp, color = ReelColors.Paper, maxLines = 2)
-                            val meta = listOfNotNull(picked.year?.toString(), picked.rawCategory.takeIf(String::isNotBlank), picked.remarks.takeIf(String::isNotBlank)).joinToString(" · ")
-                            if (meta.isNotBlank()) Text(meta, fontSize = 12.sp, color = ReelColors.Lamp, maxLines = 1)
-                            if (picked.synopsis.isNotBlank()) Text(picked.synopsis, fontSize = 12.sp, color = ReelColors.Dim, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { viewModel.pickBlindBox(state.blindBoxMood) }) {
-                    Text("换一部", color = ReelColors.Dim)
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        viewModel.dismissBlindBox()
-                        onOpenFilm(picked.id)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = ReelColors.Lamp, contentColor = ReelColors.LampInk),
-                    shape = RoundedCornerShape(18.dp)
-                ) {
-                    Text("立即观看", fontWeight = FontWeight.Bold)
-                }
-            }
+            onDismiss = viewModel::dismissBlindBox
         )
     }
 
@@ -469,7 +510,7 @@ fun HomeScreen(
                                     .padding(end = 8.dp)
                             )
                         }
-                        IconButton(onClick = { viewModel.pickBlindBox() }) {
+                        IconButton(onClick = { viewModel.openBlindBox() }) {
                             Icon(
                                 Icons.Default.Casino,
                                 contentDescription = "掌灯抽片",
@@ -504,7 +545,10 @@ fun HomeScreen(
                                                 url = h.backdropUrl,
                                                 contentDescription = h.title,
                                                 progress = h.progressFraction(),
-                                                fallbackUrl = h.posterUrl
+                                                fallbackUrl = h.posterUrl,
+                                                onAllFailed = {
+                                                    viewModel.repairBrokenHistoryCover(h.mediaId, h.backdropUrl ?: h.posterUrl)
+                                                }
                                             )
                                         } else {
                                             // No wide backdrop: warm cinema stage + uncropped 2:3 mini poster (never stretch vertical cover)
@@ -527,6 +571,9 @@ fun HomeScreen(
                                                     PosterImage(
                                                         url = h.posterUrl,
                                                         contentDescription = h.title,
+                                                        onAllFailed = {
+                                                            viewModel.repairBrokenHistoryCover(h.mediaId, h.posterUrl)
+                                                        },
                                                         modifier = Modifier.fillMaxHeight()
                                                     )
                                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {

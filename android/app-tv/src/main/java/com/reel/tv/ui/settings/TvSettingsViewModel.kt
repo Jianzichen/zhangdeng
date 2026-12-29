@@ -133,6 +133,15 @@ class TvSettingsViewModel @Inject constructor(
     private val hardwareProfile = TvHardwareProfile.detect(appContext)
     private val osSummary = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · v${BuildConfig.VERSION_NAME} · ${hardwareProfile.deviceSummary}"
 
+    init {
+        viewModelScope.launch {
+            TvUpdateChecker.checkUpdate(okHttpClient, BuildConfig.VERSION_NAME, prefs)
+                .onSuccess { rel ->
+                    if (rel != null) updateFlow.value = rel
+                }
+        }
+    }
+
     val uiState: StateFlow<TvSettingsUiState> = combine(
         combine(repo.observeSourceConfigs(), repo.observeLiveSources(), repo.observeActiveLiveSourceId()) { a, b, c -> Triple(a, b, c) },
         combine(

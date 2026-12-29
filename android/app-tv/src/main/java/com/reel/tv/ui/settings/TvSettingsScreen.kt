@@ -534,22 +534,15 @@ fun TvSettingsScreen(
                                 )
                             }
                         }
-                        item {
-                            ActionSettingRow(
-                                title = "检查新版本",
-                                description = "当前系统与版本：${state.deviceOsSummary}",
-                                buttonText = "检查更新",
-                                onClick = viewModel::checkUpdate
-                            )
-                        }
-                        state.pendingUpdate?.let { rel ->
+                        val pendingRel = state.pendingUpdate
+                        if (pendingRel != null) {
                             item {
                                 val pct = state.downloadProgress
-                                val label = pct?.let { "下载中 $it%" } ?: "立即安装 v${rel.versionName}"
+                                val label = pct?.let { "下载中 $it%" } ?: "立即更新 v${pendingRel.versionName}"
                                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     ActionSettingRow(
-                                        title = "发现新版本 v${rel.versionName}",
-                                        description = rel.releaseNotes.ifBlank { "点击右侧按钮应用内下载并调起安装" },
+                                        title = "发现新版本 v${pendingRel.versionName}",
+                                        description = pendingRel.releaseNotes.ifBlank { "当前版本 v${com.reel.tv.BuildConfig.VERSION_NAME}，按确认键直接下载并调起安装" },
                                         buttonText = label,
                                         primary = true,
                                         onClick = { viewModel.installPendingUpdate(activityContext) }
@@ -572,6 +565,15 @@ fun TvSettingsScreen(
                                         }
                                     }
                                 }
+                            }
+                        } else {
+                            item {
+                                ActionSettingRow(
+                                    title = "检查新版本",
+                                    description = "当前系统与版本：${state.deviceOsSummary}",
+                                    buttonText = "检查更新",
+                                    onClick = viewModel::checkUpdate
+                                )
                             }
                         }
                     }

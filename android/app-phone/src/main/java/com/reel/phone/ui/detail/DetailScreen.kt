@@ -584,66 +584,13 @@ fun DetailScreen(
         }
 
         if (showAddToListDialog) {
-            AlertDialog(
-                onDismissRequest = { showAddToListDialog = false },
-                containerColor = ReelColors.Ink2,
-                title = { Text("加入私人片单", fontFamily = FontFamily.Serif, color = ReelColors.Paper) },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        state.customLists.forEach { cl ->
-                            val isMember = cl.id in state.inCustomListIds
-                            Surface(
-                                color = if (isMember) ReelColors.Lamp.copy(alpha = 0.14f) else ReelColors.Ink,
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(1.dp, if (isMember) ReelColors.Lamp else ReelColors.Line),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        viewModel.addToCustomList(cl.id, cl.name)
-                                    }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        if (isMember) {
-                                            Icon(Icons.Default.Check, contentDescription = null, tint = ReelColors.Lamp, modifier = Modifier.size(16.dp))
-                                        }
-                                        Text(cl.name, color = if (isMember) ReelColors.Lamp else ReelColors.Paper, fontSize = 14.sp)
-                                    }
-                                    Text(if (isMember) "已加入 · 点移出" else "${cl.itemCount} 部", color = if (isMember) ReelColors.Lamp else ReelColors.Dim, fontSize = 12.sp)
-                                }
-                            }
-                        }
-                        OutlinedTextField(
-                            value = newListInput,
-                            onValueChange = { newListInput = it },
-                            placeholder = { Text("新建片单名称并加入", color = ReelColors.Faint) },
-                            singleLine = true,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedTextColor = ReelColors.Paper,
-                                unfocusedTextColor = ReelColors.Paper,
-                                focusedBorderColor = ReelColors.Lamp,
-                                unfocusedBorderColor = ReelColors.Line
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showAddToListDialog = false }) { Text("关闭", color = ReelColors.Dim) }
-                },
-                confirmButton = {
-                    TextButton(onClick = {
-                        if (newListInput.isNotBlank()) {
-                            viewModel.createAndAddToCustomList(newListInput)
-                            newListInput = ""
-                        }
-                        showAddToListDialog = false
-                    }) { Text("新建并加入", color = ReelColors.Lamp, fontWeight = FontWeight.Bold) }
-                }
+            com.reel.phone.ui.me.AddToCustomListSheet(
+                filmTitle = state.media?.title.orEmpty(),
+                customLists = state.customLists,
+                memberListIds = state.inCustomListIds,
+                onToggleList = { listId, listName -> viewModel.addToCustomList(listId, listName) },
+                onCreateAndAdd = { name -> viewModel.createAndAddToCustomList(name) },
+                onDismiss = { showAddToListDialog = false }
             )
         }
 

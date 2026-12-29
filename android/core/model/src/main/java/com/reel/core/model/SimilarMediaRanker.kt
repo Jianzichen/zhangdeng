@@ -71,7 +71,7 @@ object SimilarMediaRanker {
         return s
     }
 
-    private fun extractThemeTags(
+    fun extractThemeTags(
         title: String,
         rawCategory: String,
         unifiedCategory: String,

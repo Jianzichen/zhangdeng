@@ -56,7 +56,8 @@ data class DiaryEntry(
 data class CustomList(
     val id: Long = 0L,
     val name: String,
-    val itemCount: Int = 0
+    val itemCount: Int = 0,
+    val previewPosters: List<String> = emptyList()
 )
 
 @Serializable

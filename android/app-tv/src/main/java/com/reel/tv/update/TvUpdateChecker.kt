@@ -211,9 +211,27 @@ object TvUpdateChecker {
                 onProgress = onProgress
             )
             withContext(Dispatchers.Main) {
-                launchApkInstaller(context, apkFile)
+                val launched = launchApkInstaller(context, apkFile)
+                pendingAutoInstallPath = if (launched) null else apkFile.absolutePath
+                launched
             }
         }
+    }
+
+    @Volatile
+    var pendingAutoInstallPath: String? = null
+
+    fun tryResumePendingInstall(context: Context): Boolean {
+        val path = pendingAutoInstallPath ?: return false
+        val granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()
+        if (!granted) return false
+        val file = File(path)
+        if (!file.exists()) {
+            pendingAutoInstallPath = null
+            return false
+        }
+        pendingAutoInstallPath = null
+        return runCatching { launchApkInstaller(context, file) }.getOrDefault(false)
     }
 
     internal fun resolveWritableUpdateDir(context: Context): File {

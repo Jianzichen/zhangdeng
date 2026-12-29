@@ -120,7 +120,7 @@ fun TvHomeScreen(
     val state by viewModel.uiState.collectAsState()
     val importTick by viewModel.importCompletedTick.collectAsState()
     val isRefreshing by viewModel.isRefreshing.collectAsState()
-    val blindBoxItem by viewModel.blindBoxItem.collectAsState()
+    val blindBoxState by viewModel.blindBoxState.collectAsState()
     var showLanDialog by remember { mutableStateOf(false) }
     var longPressedHistory by remember { mutableStateOf<WatchHistory?>(null) }
     val listState = rememberLazyListState()
@@ -394,7 +394,7 @@ fun TvHomeScreen(
                         statusText = state.lanStatusMessage,
                         useLiteTvAnim = useLiteTvAnim,
                         firstButtonFocusRequester = toolbarFirstFocusRequester,
-                        onPickBlindBox = { viewModel.pickBlindBox() },
+                        onPickBlindBox = { viewModel.pickBlindBox(com.reel.core.model.BlindBoxMoods.SMART) },
                         onRefresh = viewModel::manualRefresh,
                         onOpenLan = { showLanDialog = true },
                         onNavigateDown = navigateDownFromToolbar,
@@ -501,7 +501,7 @@ fun TvHomeScreen(
                         statusText = state.lanStatusMessage,
                         useLiteTvAnim = useLiteTvAnim,
                         firstButtonFocusRequester = toolbarFirstFocusRequester,
-                        onPickBlindBox = { viewModel.pickBlindBox() },
+                        onPickBlindBox = { viewModel.pickBlindBox(com.reel.core.model.BlindBoxMoods.SMART) },
                         onRefresh = viewModel::manualRefresh,
                         onOpenLan = { showLanDialog = true },
                         onNavigateDown = navigateDownFromToolbar,
@@ -556,7 +556,10 @@ fun TvHomeScreen(
                                                 pendingContinuePreview = history.toStagePreview()
                                             },
                                             onClick = { onResumePlay(history) },
-                                            onMenuClick = { longPressedHistory = history }
+                                            onMenuClick = { longPressedHistory = history },
+                                            onCoverLoadFailed = {
+                                                viewModel.repairBrokenHistoryCover(history.mediaId, history.backdropUrl ?: history.posterUrl)
+                                            }
                                         )
                                     }
                                 }
@@ -660,51 +663,19 @@ fun TvHomeScreen(
         }
     }
 
-    blindBoxItem?.let { picked ->
-        val watchNowFocus = remember { FocusRequester() }
-        LaunchedEffect(picked.id) {
-            delay(80L)
-            runCatching { watchNowFocus.requestFocus() }
-        }
-        Dialog(onDismissRequest = viewModel::dismissBlindBox) {
-            Row(
-                modifier = Modifier
-                    .width(740.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(ReelColors.Ink2)
-                    .border(1.5.dp, ReelColors.Lamp.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
-                    .padding(26.dp),
-                horizontalArrangement = Arrangement.spacedBy(22.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TvFilmPosterImage(
-                    url = picked.posterUrl,
-                    title = picked.title,
-                    referer = picked.posterReferer,
-                    modifier = Modifier.width(146.dp).height(219.dp).clip(RoundedCornerShape(10.dp))
-                )
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("掌灯抽片 · 盲盒推荐", color = ReelColors.Lamp, fontFamily = TvFontFamily, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text(picked.title, color = ReelColors.Paper, fontFamily = TvSerifFontFamily, fontSize = 28.sp, fontWeight = FontWeight.Bold, maxLines = 2)
-                    val meta = listOfNotNull(picked.year?.toString(), picked.rawCategory.takeIf(String::isNotBlank), picked.remarks.takeIf(String::isNotBlank)).joinToString(" · ")
-                    if (meta.isNotBlank()) Text(meta, color = ReelColors.Dim, fontFamily = TvFontFamily, fontSize = 18.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        TvActionButton(
-                            text = "立即观看",
-                            primary = true,
-                            modifier = Modifier.focusRequester(watchNowFocus),
-                            onClick = {
-                                viewModel.dismissBlindBox()
-                                viewModel.cacheAndOpen(picked)
-                                onOpenDetail(picked.id)
-                            }
-                        )
-                        TvActionButton(text = "换一部", onClick = { viewModel.pickBlindBox() })
-                        TvActionButton(text = "关闭", onClick = viewModel::dismissBlindBox)
-                    }
-                }
-            }
-        }
+    if (blindBoxState.isOpen) {
+        TvBlindBoxDialog(
+            state = blindBoxState,
+            useLiteTvAnim = useLiteTvAnim,
+            onSelectMood = { viewModel.pickBlindBox(it) },
+            onDrawAnother = { viewModel.pickBlindBox(blindBoxState.mood) },
+            onWatchNow = { picked ->
+                viewModel.dismissBlindBox()
+                viewModel.cacheAndOpen(picked)
+                onOpenDetail(picked.id)
+            },
+            onDismiss = viewModel::dismissBlindBox
+        )
     }
 
     if (showLanDialog) {
@@ -847,7 +818,8 @@ private fun TvContinueWatchingCard(
     modifier: Modifier = Modifier,
     onFocused: () -> Unit,
     onClick: () -> Unit,
-    onMenuClick: () -> Unit
+    onMenuClick: () -> Unit,
+    onCoverLoadFailed: (() -> Unit)? = null
 ) {
     val isCompactTv = LocalConfiguration.current.screenHeightDp <= 600
     val cardW = if (isCompactTv) 268.dp else 336.dp
@@ -873,6 +845,7 @@ private fun TvContinueWatchingCard(
                 upgradeToHd = true,
                 // TopCenter framing keeps faces and poster titles nicely visible on vertical posters
                 alignment = if (hasWideBackdrop) Alignment.Center else Alignment.TopCenter,
+                onAllFailed = onCoverLoadFailed,
                 modifier = Modifier.fillMaxSize()
             )
             // Sleek cinema bottom scrim

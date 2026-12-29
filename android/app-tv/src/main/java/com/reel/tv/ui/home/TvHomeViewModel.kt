@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.reel.core.data.MediaRepository
 import com.reel.core.database.prefs.ReelPreferences
+import com.reel.core.model.BlindBoxDrawResult
+import com.reel.core.model.BlindBoxMoods
 import com.reel.core.model.HomeSectionDefaults
 import com.reel.core.model.HomeSectionPref
 import com.reel.core.model.HomeSections
@@ -15,6 +17,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -36,6 +39,13 @@ object TvHomeSectionPolicy {
         return ordered + missing
     }
 }
+
+data class TvBlindBoxUiState(
+    val isOpen: Boolean = false,
+    val mood: String = BlindBoxMoods.SMART,
+    val result: BlindBoxDrawResult? = null,
+    val loading: Boolean = false
+)
 
 data class TvHomeRow(
     val id: String,
@@ -88,26 +98,48 @@ class TvHomeViewModel @Inject constructor(
     init {
         repo.launchHomeRefreshInBackground(BuildConfig.TMDB_API_KEY, forceRestart = false)
         viewModelScope.launch {
-            repo.repairMissingHistoryPosters()
+            repo.repairMissingHistoryPosters(BuildConfig.TMDB_API_KEY)
         }
         viewModelScope.launch {
-            repo.observeContinueWatching(3).collect { list ->
+            repo.observeContinueWatching(16).collect { list ->
+                if (list.any { it.posterUrl.isNullOrBlank() && it.backdropUrl.isNullOrBlank() }) {
+                    launch { repo.repairMissingHistoryPosters(BuildConfig.TMDB_API_KEY) }
+                }
                 list.take(3).forEach { repo.prewarmMediaForPlayback(it.mediaId) }
             }
         }
     }
 
-    private val _blindBoxItem = MutableStateFlow<MediaItem?>(null)
-    val blindBoxItem: StateFlow<MediaItem?> = _blindBoxItem
+    private val _blindBoxState = MutableStateFlow(TvBlindBoxUiState())
+    val blindBoxState: StateFlow<TvBlindBoxUiState> = _blindBoxState.asStateFlow()
+    private val blindBoxExcludedIds = LinkedHashSet<String>()
 
-    fun pickBlindBox(mood: String = "随机盲盒") {
+    fun pickBlindBox(mood: String = _blindBoxState.value.mood) {
+        _blindBoxState.value = _blindBoxState.value.copy(
+            isOpen = true,
+            mood = mood,
+            loading = true
+        )
         viewModelScope.launch {
-            _blindBoxItem.value = repo.pickBlindBox(mood)
+            val res = repo.drawBlindBox(mood = mood, excludedIds = blindBoxExcludedIds.toSet())
+            if (res != null) {
+                if (blindBoxExcludedIds.size >= 30) {
+                    blindBoxExcludedIds.clear()
+                }
+                blindBoxExcludedIds.add(res.picked.id)
+            }
+            if (_blindBoxState.value.isOpen) {
+                _blindBoxState.value = _blindBoxState.value.copy(
+                    result = res,
+                    loading = false
+                )
+            }
         }
     }
 
     fun dismissBlindBox() {
-        _blindBoxItem.value = null
+        blindBoxExcludedIds.clear()
+        _blindBoxState.value = TvBlindBoxUiState()
     }
 
     fun cacheAndOpen(item: MediaItem) {
@@ -117,6 +149,12 @@ class TvHomeViewModel @Inject constructor(
     fun removeContinueWatching(mediaId: String) {
         viewModelScope.launch {
             repo.removeContinueWatching(mediaId)
+        }
+    }
+
+    fun repairBrokenHistoryCover(mediaId: String, brokenUrl: String?) {
+        viewModelScope.launch {
+            repo.repairBrokenHistoryPoster(mediaId, brokenUrl, BuildConfig.TMDB_API_KEY)
         }
     }
 

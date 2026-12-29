@@ -182,12 +182,18 @@ fun PosterImage(
     badge: String? = null,
     cloudBadge: Boolean = false,
     referer: String? = null,
-    fallbackTitle: String = contentDescription.orEmpty()
+    fallbackTitle: String = contentDescription.orEmpty(),
+    onAllFailed: (() -> Unit)? = null
 ) {
     val chain = remember(url) { PosterUrlUpgrader.fallbackChain(url, isBackdrop = false) }
     var attemptIdx by remember(url) { mutableIntStateOf(0) }
     val activeUrl = chain.getOrNull(attemptIdx)
     val request = rememberRawImageRequest(activeUrl, referer, targetWidth = 600, targetHeight = 900)
+    LaunchedEffect(url, attemptIdx) {
+        if (onAllFailed != null && (chain.isEmpty() || attemptIdx >= chain.size)) {
+            onAllFailed()
+        }
+    }
 
     Box(
         modifier = modifier
@@ -265,7 +271,8 @@ fun StillImage(
     modifier: Modifier = Modifier,
     progress: Float? = null,
     referer: String? = null,
-    fallbackUrl: String? = null
+    fallbackUrl: String? = null,
+    onAllFailed: (() -> Unit)? = null
 ) {
     val chain = remember(url, fallbackUrl) {
         (PosterUrlUpgrader.fallbackChain(url, isBackdrop = true) +
@@ -274,6 +281,11 @@ fun StillImage(
     var attemptIdx by remember(url, fallbackUrl) { mutableIntStateOf(0) }
     val activeUrl = chain.getOrNull(attemptIdx)
     val request = rememberRawImageRequest(activeUrl, referer, targetWidth = 1280, targetHeight = 720)
+    LaunchedEffect(url, fallbackUrl, attemptIdx) {
+        if (onAllFailed != null && (chain.isEmpty() || attemptIdx >= chain.size)) {
+            onAllFailed()
+        }
+    }
 
     Box(
         modifier = modifier

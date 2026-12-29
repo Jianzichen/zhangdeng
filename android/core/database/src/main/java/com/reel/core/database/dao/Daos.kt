@@ -123,6 +123,12 @@ interface CustomListDao {
     @Query("SELECT * FROM custom_list_items ORDER BY addedAt DESC")
     suspend fun getAllItems(): List<CustomListItemEntity>
 
+    @Query("SELECT * FROM custom_list_items ORDER BY addedAt DESC")
+    fun observeAllItems(): Flow<List<CustomListItemEntity>>
+
+    @Query("UPDATE custom_lists SET name = :name WHERE id = :listId")
+    suspend fun renameList(listId: Long, name: String)
+
     @Query("SELECT listId FROM custom_list_items WHERE mediaId = :mediaId")
     fun observeListIdsForMedia(mediaId: String): Flow<List<Long>>
 
@@ -188,6 +194,9 @@ interface SourceConfigDao {
 
     @Query("UPDATE source_configs SET updatedAt = :updatedAt WHERE id = :id")
     suspend fun touchUpdatedAt(id: String, updatedAt: Long)
+
+    @Query("UPDATE source_configs SET name = :name, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun rename(id: String, name: String, updatedAt: Long)
 
     @Query("DELETE FROM source_configs WHERE id = :id")
     suspend fun delete(id: String)

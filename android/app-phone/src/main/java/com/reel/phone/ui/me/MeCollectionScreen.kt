@@ -9,7 +9,9 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -42,7 +44,8 @@ data class MeCollectionUiState(
     val followed: List<FollowedShow> = emptyList(),
     val history: List<WatchHistory> = emptyList(),
     val diary: List<DiaryEntry> = emptyList(),
-    val customLists: List<CustomList> = emptyList()
+    val customLists: List<CustomList> = emptyList(),
+    val hotCandidates: List<MediaItem> = emptyList()
 )
 
 private data class FootprintItem(
@@ -60,14 +63,38 @@ private data class FootprintItem(
 class MeCollectionViewModel @Inject constructor(
     private val repository: MediaRepository
 ) : ViewModel() {
+    private val hotCandidatesFlow = MutableStateFlow<List<MediaItem>>(emptyList())
+
+    init {
+        viewModelScope.launch {
+            hotCandidatesFlow.value = runCatching { repository.loadQuickPickCandidates(60) }
+                .getOrDefault(emptyList())
+        }
+    }
+
     val state: StateFlow<MeCollectionUiState> = combine(
         repository.observeFollowedShows(),
         repository.observeContinueWatching(limit = 500),
         repository.observeDiary(),
-        repository.observeCustomLists()
-    ) { followed, history, diary, lists ->
-        MeCollectionUiState(followed = followed, history = history, diary = diary, customLists = lists)
+        repository.observeCustomLists(),
+        hotCandidatesFlow
+    ) { followed, history, diary, lists, hot ->
+        MeCollectionUiState(
+            followed = followed,
+            history = history,
+            diary = diary,
+            customLists = lists,
+            hotCandidates = hot
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), MeCollectionUiState())
+
+    fun renameCustomList(listId: Long, newName: String) {
+        viewModelScope.launch { repository.renameCustomList(listId, newName) }
+    }
+
+    fun addFilmsToList(listId: Long, items: List<MediaItem>) {
+        viewModelScope.launch { repository.addMediasToCustomList(listId, items) }
+    }
 
     fun observeListItems(listId: Long): Flow<List<CustomListItemEntity>> =
         repository.observeCustomListItems(listId)
@@ -160,8 +187,13 @@ fun MeCollectionScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val uiScope = rememberCoroutineScope()
     val listId = remember(mode) {
-        if (mode.startsWith("list:")) mode.removePrefix("list:").toLongOrNull() else null
+        if (mode.startsWith("list:")) {
+            mode.removePrefix("list:").substringBefore(":").toLongOrNull()
+        } else null
     }
+    val autoOpenPicker = remember(mode) { mode.endsWith(":pick") }
+    var showAddFilmsSheet by remember { mutableStateOf(autoOpenPicker) }
+    var showRenameDialog by remember { mutableStateOf(false) }
     val isList = listId != null
     val listItems by remember(listId) {
         if (listId != null) viewModel.observeListItems(listId) else flowOf(emptyList())
@@ -242,6 +274,14 @@ fun MeCollectionScreen(
                 color = ReelColors.Paper,
                 modifier = Modifier.weight(1f)
             )
+            if (isList && listId != null) {
+                IconButton(onClick = { showRenameDialog = true }) {
+                    Icon(Icons.Default.Edit, contentDescription = "重命名片单", tint = ReelColors.Dim, modifier = Modifier.size(19.dp))
+                }
+                IconButton(onClick = { showAddFilmsSheet = true }) {
+                    Icon(Icons.Default.Add, contentDescription = "添加影片", tint = ReelColors.Lamp, modifier = Modifier.size(22.dp))
+                }
+            }
             if (count > 0) {
                 Text(
                     text = "$count 部",
@@ -262,17 +302,36 @@ fun MeCollectionScreen(
                     .padding(horizontal = 28.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = when {
-                        isList -> "该片单还没有影片，在任意影片详情页点击「片单」即可加入。"
-                        isFollowed -> "还没有追剧或收藏，在影片详情页点击「追剧 / 想看」即可加入。"
-                        isDiary -> "还没有观影足迹记录，观看影片或标记看过后会记录于此。"
-                        else -> "还没有观看历史，快去刷剧吧！"
-                    },
-                    fontSize = 14.sp,
-                    color = ReelColors.Dim,
-                    lineHeight = 22.sp
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Text(
+                        text = when {
+                            isList -> "该片单还没有影片，点击下方按钮立即挑片加入。"
+                            isFollowed -> "还没有追剧或收藏，在影片详情页点击「追剧 / 想看」即可加入。"
+                            isDiary -> "还没有观影足迹记录，观看影片或标记看过后会记录于此。"
+                            else -> "还没有观看历史，快去刷剧吧！"
+                        },
+                        fontSize = 14.sp,
+                        color = ReelColors.Dim,
+                        lineHeight = 22.sp
+                    )
+                    if (isList && listId != null) {
+                        Button(
+                            onClick = { showAddFilmsSheet = true },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ReelColors.Lamp,
+                                contentColor = ReelColors.LampInk
+                            ),
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("添加影片", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
             }
         } else {
             LazyVerticalGrid(
@@ -511,6 +570,57 @@ fun MeCollectionScreen(
                 }
             }
         }
+    }
+
+    if (showRenameDialog && isList && listId != null) {
+        RenameCustomListDialog(
+            currentName = title,
+            onConfirm = { newName ->
+                viewModel.renameCustomList(listId, newName)
+                showRenameDialog = false
+            },
+            onDismiss = { showRenameDialog = false }
+        )
+    }
+
+    if (showAddFilmsSheet && isList && listId != null) {
+        val existingIds = remember(listItems) { listItems.map { it.mediaId }.toSet() }
+        val historyAsMedia = remember(state.history) {
+            state.history.map {
+                MediaItem(
+                    id = it.mediaId,
+                    title = it.title,
+                    posterUrl = it.posterUrl ?: it.backdropUrl,
+                    remarks = it.formattedEpisodeLabel()
+                )
+            }
+        }
+        val followedAsMedia = remember(state.followed) {
+            state.followed.map {
+                MediaItem(
+                    id = it.mediaId,
+                    title = it.title,
+                    year = it.year,
+                    posterUrl = it.posterUrl,
+                    remarks = it.latestRemarks
+                )
+            }
+        }
+        AddFilmsToListSheet(
+            listName = title,
+            existingMediaIds = existingIds,
+            hotFilms = state.hotCandidates,
+            historyFilms = historyAsMedia,
+            followedFilms = followedAsMedia,
+            onAddSelected = { chosen ->
+                viewModel.addFilmsToList(listId, chosen)
+                showAddFilmsSheet = false
+                uiScope.launch {
+                    snackbarHostState.showSnackbar("已向「$title」加入 ${chosen.size} 部影片")
+                }
+            },
+            onDismiss = { showAddFilmsSheet = false }
+        )
     }
 
     if (confirmClear) {

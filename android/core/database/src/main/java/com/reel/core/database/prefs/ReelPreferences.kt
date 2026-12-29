@@ -52,6 +52,7 @@ class ReelPreferences @Inject constructor(
         val SYNC_TOMBSTONES_SOURCES = stringPreferencesKey("lan_sync_tombstones_sources")
         val SYNC_KNOWN_FAMILY_PEERS = stringPreferencesKey("lan_sync_known_family_peers")
         val UPDATE_MIRRORS_JSON = stringPreferencesKey("update_remote_mirrors_v1")
+        val IGNORED_UPDATE_VERSION = stringPreferencesKey("ignored_update_version_v1")
         val VOD_PREFETCH_ENABLED = booleanPreferencesKey("vod_hls_prefetch_enabled")
         val HLS_AD_FILTER_ENABLED = booleanPreferencesKey("vod_hls_ad_filter_enabled")
         val AD_SITE_PENALTIES = stringPreferencesKey("ad_site_penalties_v1")
@@ -491,6 +492,17 @@ class ReelPreferences @Inject constructor(
         if (clean.isEmpty()) return
         context.reelDataStore.edit { prefs ->
             prefs[Keys.UPDATE_MIRRORS_JSON] = clean.joinToString("\n")
+        }
+    }
+
+    suspend fun getIgnoredUpdateVersion(): String =
+        context.reelDataStore.data.first()[Keys.IGNORED_UPDATE_VERSION].orEmpty().trim()
+
+    suspend fun setIgnoredUpdateVersion(version: String) {
+        val clean = version.trim()
+        context.reelDataStore.edit { prefs ->
+            if (clean.isBlank()) prefs.remove(Keys.IGNORED_UPDATE_VERSION)
+            else prefs[Keys.IGNORED_UPDATE_VERSION] = clean
         }
     }
 

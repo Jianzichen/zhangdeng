@@ -280,43 +280,199 @@ fun TvSearchScreen(
                 }
             }
 
-            val showingTrending = state.activeKeyword.isBlank() && state.results.isEmpty() && state.trending.isNotEmpty()
-            val statusText = when {
-                state.isSearching -> "正在多源流式搜索「${state.activeKeyword}」… 已找到 ${state.results.size} 部"
-                state.activeKeyword.isNotBlank() -> "「${state.activeKeyword}」共找到 ${state.results.size} 部结果"
-                showingTrending -> "大家都在看"
-                else -> "输入片名首字母联想，或用手机扫码直接搜片"
+            val showingDiscovery = state.activeKeyword.isBlank() && state.results.isEmpty()
+            val discoveryTabs = remember(state.hotBoards, state.tastePicks) {
+                val tabs = mutableListOf<Pair<String, String>>()
+                if (state.hotBoards.any { it.id == "all" }) tabs.add("all" to "全站热搜")
+                if (state.tastePicks.isNotEmpty()) tabs.add("smart" to "猜你爱看")
+                state.hotBoards.filter { it.id != "all" }.forEach { b -> tabs.add(b.id to b.label) }
+                if (tabs.isEmpty() && state.trending.isNotEmpty()) tabs.add("trending" to "大家都在看")
+                tabs
             }
-            if (showingTrending) {
-                TvSectionTitle(title = statusText, subtitle = "输入首字母或扫码可搜全网")
+
+            if (showingDiscovery && discoveryTabs.isNotEmpty()) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(vertical = 2.dp)
+                ) {
+                    items(discoveryTabs, key = { it.first }) { (tabId, label) ->
+                        TvActionButton(
+                            text = label,
+                            primary = state.selectedDiscoveryTab == tabId,
+                            onClick = { viewModel.selectDiscoveryTab(tabId) }
+                        )
+                    }
+                }
             } else {
+                val filteredCount = state.filteredResults().size
+                val statusText = when {
+                    state.isSearching -> "正在多源流式搜索「${state.activeKeyword}」… 已找到 ${state.results.size} 部"
+                    state.activeKeyword.isNotBlank() -> "「${state.activeKeyword}」共找到 $filteredCount 部结果"
+                    else -> "输入片名首字母联想，或用手机扫码直接搜片"
+                }
                 Text(
                     text = statusText,
                     color = ReelColors.Paper,
                     fontFamily = TvFontFamily,
-                    fontSize = 24.sp,
+                    fontSize = 22.sp,
                     fontWeight = FontWeight.Medium
                 )
             }
 
-            val displayItems = if (showingTrending) state.trending else state.results
-            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val columns = if (maxWidth < 620.dp) 2 else 3
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(columns),
-                    contentPadding = PaddingValues(top = 10.dp, bottom = TvOverscanPadding.BottomSafe, start = 10.dp, end = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(24.dp),
-                    modifier = Modifier.fillMaxSize()
+            // Type Filter Chips when search results exist
+            if (!showingDiscovery && state.results.isNotEmpty()) {
+                val filters = remember { listOf("全部", "剧集", "电影", "动漫", "综艺") }
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(vertical = 2.dp)
                 ) {
-                    items(displayItems, key = { it.id }) { item ->
-                        TvPosterCard(
-                            item = item,
-                            onClick = {
-                                viewModel.cacheMedia(item)
-                                onOpenDetail(item.id)
+                    items(filters, key = { it }) { f ->
+                        val count = if (f == "全部") {
+                            state.results.size
+                        } else {
+                            state.results.count { item ->
+                                when {
+                                    item.isShortDrama -> f == "短剧"
+                                    item.kind == com.reel.core.model.MediaKind.ANIME -> f == "动漫"
+                                    item.kind == com.reel.core.model.MediaKind.VARIETY -> f == "综艺"
+                                    item.kind == com.reel.core.model.MediaKind.MOVIE ||
+                                        item.kind == com.reel.core.model.MediaKind.DOCUMENTARY -> f == "电影"
+                                    else -> f == "剧集"
+                                }
                             }
+                        }
+                        if (f == "全部" || count > 0) {
+                            TvActionButton(
+                                text = if (count > 0) "$f $count" else f,
+                                primary = state.activeFilter == f,
+                                onClick = { viewModel.selectResultFilter(f) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            val activeBoard = remember(state.hotBoards, state.selectedDiscoveryTab) {
+                state.hotBoards.firstOrNull { it.id == state.selectedDiscoveryTab }
+            }
+            val displayPairs: List<Pair<com.reel.core.model.MediaItem, Int?>> = remember(
+                showingDiscovery,
+                state.selectedDiscoveryTab,
+                activeBoard,
+                state.tastePicks,
+                state.trending,
+                state.results,
+                state.activeFilter
+            ) {
+                if (showingDiscovery) {
+                    when {
+                        state.selectedDiscoveryTab == "smart" -> state.tastePicks.map { it to null }
+                        activeBoard != null -> activeBoard.items.map { it.media to it.rank }
+                        else -> state.trending.mapIndexed { idx, item -> item to (idx + 1) }
+                    }
+                } else {
+                    state.filteredResults().map { it to null }
+                }
+            }
+
+            val showEmptyFallback = !showingDiscovery &&
+                !state.isSearching &&
+                state.activeKeyword.isNotBlank() &&
+                displayPairs.isEmpty()
+
+            if (showEmptyFallback) {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Text(
+                            text = if (state.results.isNotEmpty()) {
+                                "「${state.activeFilter}」分类下暂无匹配结果"
+                            } else {
+                                "暂未找到「${state.activeKeyword}」"
+                            },
+                            color = ReelColors.Dim,
+                            fontFamily = TvFontFamily,
+                            fontSize = 20.sp
                         )
+                        state.fallbackQuery?.let { fb ->
+                            TvActionButton(
+                                text = "试试「$fb」",
+                                primary = true,
+                                onClick = { viewModel.submitSearch(fb) }
+                            )
+                        }
+                    }
+                    val fallbackGrid = state.tastePicks.ifEmpty { state.trending }.take(6)
+                    if (fallbackGrid.isNotEmpty()) {
+                        TvSectionTitle(title = "猜你爱看")
+                        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                            val columns = if (maxWidth < 620.dp) 2 else 3
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(columns),
+                                contentPadding = PaddingValues(top = 6.dp, bottom = TvOverscanPadding.BottomSafe, start = 10.dp, end = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                                verticalArrangement = Arrangement.spacedBy(24.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(fallbackGrid, key = { "fb:${it.id}" }) { item ->
+                                    TvPosterCard(
+                                        item = item,
+                                        onClick = {
+                                            viewModel.cacheMedia(item)
+                                            onOpenDetail(item.id)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val columns = if (maxWidth < 620.dp) 2 else 3
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(columns),
+                        contentPadding = PaddingValues(top = 10.dp, bottom = TvOverscanPadding.BottomSafe, start = 10.dp, end = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(24.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(displayPairs, key = { (item, rank) -> "${item.id}:${rank ?: 0}" }) { (item, rank) ->
+                            Box {
+                                TvPosterCard(
+                                    item = item,
+                                    onClick = {
+                                        viewModel.cacheMedia(item)
+                                        onOpenDetail(item.id)
+                                    }
+                                )
+                                if (rank != null && rank in 1..3) {
+                                    val badgeBg = when (rank) {
+                                        1 -> Color(0xFFF2B84B)
+                                        2 -> Color(0xFFC5CDD6)
+                                        else -> Color(0xFFC9895B)
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopStart)
+                                            .padding(8.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(badgeBg)
+                                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = "#$rank",
+                                            color = Color(0xFF1A1510),
+                                            fontFamily = TvFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.sp
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
