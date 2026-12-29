@@ -42,4 +42,52 @@ class SourceShareHelperTest {
         assertNull(SourceShareHelper.parseSharedSourceText("随便聊聊，今天天气不错"))
         assertNull(SourceShareHelper.parseSharedSourceText(""))
     }
+
+    @Test
+    fun `batch bundle deep link roundtrips multiple sources and ignores invalid urls`() {
+        val entries = listOf(
+            SharedSourcePayload("主源 4K", "https://example.com/main.json?v=1"),
+            SharedSourcePayload("量子 CMS", "https://cj.test.org/api.php"),
+            SharedSourcePayload("非法本地路径", "file:///etc/passwd")
+        )
+        val link = SourceShareHelper.buildBundleDeepLink(entries)
+        val parsed = SourceShareHelper.parseBundleDeepLinkUri(link)
+        assertNotNull(parsed)
+        assertEquals(2, parsed!!.size)
+        assertEquals("主源 4K", parsed[0].name)
+        assertEquals("https://example.com/main.json?v=1", parsed[0].url)
+        assertEquals("量子 CMS", parsed[1].name)
+        assertEquals("https://cj.test.org/api.php", parsed[1].url)
+    }
+
+    @Test
+    fun `parseSharedBundleText extracts embedded batch link from multiline chat message`() {
+        val text = "给你打包好了：\n" + SourceShareHelper.buildBundleShareText(
+            listOf(
+                SharedSourcePayload("源A", "https://a.example.com/c.json"),
+                SharedSourcePayload("源B", "https://b.example.com/c.json")
+            )
+        ) + "\n直接复制导入！"
+        val parsed = SourceShareHelper.parseSharedBundleText(text)
+        assertNotNull(parsed)
+        assertEquals(2, parsed!!.size)
+        assertEquals("源A", parsed[0].name)
+        assertEquals("源B", parsed[1].name)
+    }
+
+    @Test
+    fun `bundle json roundtrips mixed http and local rawJson sources`() {
+        val entries = listOf(
+            SharedSourceBundleEntry(name = "线上仓", url = "https://cdn.example.com/tv.json"),
+            SharedSourceBundleEntry(name = "本地源", rawJson = """{"sites":[{"key":"k1","name":"s1"}]}""")
+        )
+        val raw = SourceShareHelper.buildBundleJson(entries, exportedAt = 123456L)
+        val parsed = SourceShareHelper.parseSharedBundleJson(raw)
+        assertNotNull(parsed)
+        assertEquals(2, parsed!!.size)
+        assertEquals("线上仓", parsed[0].name)
+        assertEquals("https://cdn.example.com/tv.json", parsed[0].url)
+        assertEquals("本地源", parsed[1].name)
+        assertEquals("""{"sites":[{"key":"k1","name":"s1"}]}""", parsed[1].rawJson)
+    }
 }

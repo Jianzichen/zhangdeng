@@ -226,9 +226,9 @@ fun MeScreen(
                 Surface(
                     onClick = { onOpenCollection("diary") },
                     color = ReelColors.Ink2,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(16.dp),
                     border = BorderStroke(1.dp, ReelColors.Line),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
                 ) {
                     val diaryIds = state.diary.map { it.mediaId }.toSet()
                     val footprintCount = (diaryIds + state.history.map { it.mediaId }).size
@@ -242,24 +242,30 @@ fun MeScreen(
                         else -> "${totalMinutes / 60}"
                     }
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("$footprintCount", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Black, fontSize = 22.sp, color = ReelColors.Lamp)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                            Text("$footprintCount", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Black, fontSize = 23.sp, color = ReelColors.Lamp)
+                            Spacer(Modifier.height(2.dp))
                             Text("看过影片", fontSize = 11.5.sp, color = ReelColors.Dim)
                         }
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(totalHoursText, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Black, fontSize = 22.sp, color = ReelColors.Lamp)
+                        VerticalDivider(modifier = Modifier.height(28.dp), color = ReelColors.Line)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                            Text(totalHoursText, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Black, fontSize = 23.sp, color = ReelColors.Lamp)
+                            Spacer(Modifier.height(2.dp))
                             Text("累计小时", fontSize = 11.5.sp, color = ReelColors.Dim)
                         }
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("${state.followed.size}", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Black, fontSize = 22.sp, color = ReelColors.Lamp)
+                        VerticalDivider(modifier = Modifier.height(28.dp), color = ReelColors.Line)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                            Text("${state.followed.size}", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Black, fontSize = 23.sp, color = ReelColors.Lamp)
+                            Spacer(Modifier.height(2.dp))
                             Text("追剧收藏", fontSize = 11.5.sp, color = ReelColors.Dim)
                         }
                     }
                 }
-                Spacer(Modifier.height(26.dp))
+                Spacer(Modifier.height(24.dp))
             }
 
             // Section 2: 我追的剧
@@ -414,25 +420,24 @@ fun MeScreen(
                         modifier = Modifier.padding(horizontal = 20.dp)
                     )
                 } else {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 20.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    Surface(
+                        color = ReelColors.Ink2,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, ReelColors.Line),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
                     ) {
-                        state.customLists.forEach { cl ->
-                            Surface(
-                                onClick = { onOpenCollection("list:${cl.id}") },
-                                color = ReelColors.Ink2,
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(1.dp, ReelColors.Line),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
+                        Column {
+                            state.customLists.forEachIndexed { idx, cl ->
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onOpenCollection("list:${cl.id}") }
+                                        .padding(horizontal = 16.dp, vertical = 13.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(Modifier.weight(1f)) {
-                                        Text(cl.name, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = ReelColors.Paper)
-                                        Text("${cl.itemCount} 部影片 · 点开查看", fontSize = 11.5.sp, color = ReelColors.Dim)
+                                        Text(cl.name, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = ReelColors.Paper)
+                                        Text("${cl.itemCount} 部影片", fontSize = 11.5.sp, color = ReelColors.Dim)
                                     }
                                     Icon(Icons.Default.ChevronRight, contentDescription = null, tint = ReelColors.Dim, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(4.dp))
@@ -440,11 +445,14 @@ fun MeScreen(
                                         Icon(Icons.Default.Close, contentDescription = "删除片单", tint = ReelColors.Faint, modifier = Modifier.size(16.dp))
                                     }
                                 }
+                                if (idx < state.customLists.lastIndex) {
+                                    HorizontalDivider(color = ReelColors.Line, modifier = Modifier.padding(horizontal = 16.dp))
+                                }
                             }
                         }
                     }
                 }
-                Spacer(Modifier.height(28.dp))
+                Spacer(Modifier.height(24.dp))
             }
 
             // Section 4: 观看历史

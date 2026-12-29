@@ -39,7 +39,16 @@ import com.reel.core.model.WatchHistory
 import com.reel.core.source.spider.SpiderOverlaySilencer
 import com.reel.phone.navigation.ReelNavHost
 import com.reel.phone.player.PlayerActivity
+import com.reel.phone.share.SharedSourceBundleEntry
 import com.reel.phone.share.SourceShareHelper
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.ui.text.style.TextOverflow
 import com.reel.phone.ui.me.FamilySyncGlobalBanner
 import com.reel.phone.update.AppUpdateChecker
 import com.reel.phone.update.AppUpdateInfo
@@ -91,6 +100,7 @@ class MainActivity : ComponentActivity() {
     private sealed interface PendingSharedImport {
         data class Url(val name: String, val url: String) : PendingSharedImport
         data class LocalJson(val name: String, val rawJson: String) : PendingSharedImport
+        data class Bundle(val entries: List<SharedSourceBundleEntry>) : PendingSharedImport
     }
 
     private val pendingSharedImport = mutableStateOf<PendingSharedImport?>(null)
@@ -100,7 +110,14 @@ class MainActivity : ComponentActivity() {
         val data = intent.data ?: return
         val scheme = data.scheme.orEmpty().lowercase()
         if (scheme == SourceShareHelper.DEEP_LINK_SCHEME) {
-            val parsed = SourceShareHelper.parseDeepLinkUri(data.toString())
+            val rawUri = data.toString()
+            val bundle = SourceShareHelper.parseBundleDeepLinkUri(rawUri)
+            if (bundle != null) {
+                pendingSharedImport.value = PendingSharedImport.Bundle(bundle)
+                intent.data = null
+                return
+            }
+            val parsed = SourceShareHelper.parseDeepLinkUri(rawUri)
             if (parsed != null) {
                 pendingSharedImport.value = PendingSharedImport.Url(parsed.name, parsed.url)
                 intent.data = null
@@ -109,6 +126,12 @@ class MainActivity : ComponentActivity() {
             val raw = runCatching {
                 contentResolver.openInputStream(data)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             }.getOrDefault("").trim()
+            val bundle = SourceShareHelper.parseSharedBundleJson(raw)
+            if (bundle != null) {
+                pendingSharedImport.value = PendingSharedImport.Bundle(bundle)
+                intent.data = null
+                return
+            }
             if (raw.startsWith("{") && (raw.contains("\"sites\"") || raw.contains("\"urls\""))) {
                 val fileName = data.lastPathSegment?.substringAfterLast('/')
                     ?.removeSuffix(".json")
@@ -242,66 +265,170 @@ class MainActivity : ComponentActivity() {
                 }
 
                 pendingSharedImport.value?.let { shared ->
-                    val displayName = when (shared) {
-                        is PendingSharedImport.Url -> shared.name
-                        is PendingSharedImport.LocalJson -> shared.name
-                    }
-                    val detailText = when (shared) {
-                        is PendingSharedImport.Url -> "地址：${shared.url}"
-                        is PendingSharedImport.LocalJson -> "本地 JSON 配置文件（${shared.rawJson.length} 字符）"
-                    }
-                    AlertDialog(
-                        onDismissRequest = { pendingSharedImport.value = null },
-                        containerColor = ReelColors.Ink2,
-                        title = {
-                            Text(
-                                text = "收到朋友分享的影视源",
-                                fontFamily = FontFamily.Serif,
-                                fontWeight = FontWeight.Bold,
-                                color = ReelColors.Paper
-                            )
-                        },
-                        text = {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(displayName, color = ReelColors.Lamp, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                                Text(detailText, color = ReelColors.BodyText, fontSize = 12.5.sp, lineHeight = 18.sp)
+                    if (shared is PendingSharedImport.Bundle) {
+                        var selectedIndices by remember(shared) { mutableStateOf(shared.entries.indices.toSet()) }
+                        AlertDialog(
+                            onDismissRequest = { pendingSharedImport.value = null },
+                            containerColor = ReelColors.Ink2,
+                            title = {
                                 Text(
-                                    "请确认来源可信后再导入（Type 3 爬虫源加载前会自动校验 MD5）。",
-                                    color = ReelColors.Dim,
-                                    fontSize = 11.5.sp,
-                                    lineHeight = 17.sp
+                                    text = "收到 ${shared.entries.size} 个好友分享源",
+                                    fontFamily = FontFamily.Serif,
+                                    fontWeight = FontWeight.Bold,
+                                    color = ReelColors.Paper
                                 )
-                            }
-                        },
-                        confirmButton = {
-                            TextButton(
-                                onClick = {
-                                    pendingSharedImport.value = null
-                                    updateScope.launch {
-                                        runCatching {
-                                            when (shared) {
-                                                is PendingSharedImport.Url -> repository.importConfigFromUrl(shared.url, shared.name)
-                                                is PendingSharedImport.LocalJson -> repository.importConfigFromJson(shared.rawJson, "share://${shared.name}", shared.name)
+                            },
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        "勾选要导入的影视源，确认后将一键导入并自动刷新首页：",
+                                        color = ReelColors.Dim,
+                                        fontSize = 12.sp
+                                    )
+                                    LazyColumn(modifier = Modifier.heightIn(max = 260.dp)) {
+                                        itemsIndexed(shared.entries) { idx, item ->
+                                            val checked = idx in selectedIndices
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable {
+                                                        selectedIndices = if (checked) selectedIndices - idx else selectedIndices + idx
+                                                    },
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Checkbox(
+                                                    checked = checked,
+                                                    onCheckedChange = { on ->
+                                                        selectedIndices = if (on) selectedIndices + idx else selectedIndices - idx
+                                                    },
+                                                    colors = CheckboxDefaults.colors(
+                                                        checkedColor = ReelColors.Lamp,
+                                                        checkmarkColor = ReelColors.LampInk
+                                                    )
+                                                )
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(item.name, color = ReelColors.Paper, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Text(
+                                                        text = if (item.rawJson.isNotBlank()) "本地 JSON 配置" else item.url,
+                                                        color = ReelColors.Dim,
+                                                        fontSize = 11.sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
                                             }
-                                            repository.acceptSpiderWarning()
-                                            repository.launchHomeRefreshInBackground(BuildConfig.TMDB_API_KEY, forceRestart = true)
-                                        }.onSuccess {
-                                            Toast.makeText(this@MainActivity, "已导入影视源「$displayName」并刷新首页", Toast.LENGTH_LONG).show()
-                                        }.onFailure { err ->
-                                            Toast.makeText(this@MainActivity, "导入失败：${err.message ?: "请检查源格式"}", Toast.LENGTH_LONG).show()
                                         }
                                     }
+                                    Text(
+                                        "请确认来源可信后再导入（Type 3 爬虫源加载前会自动校验 MD5）。",
+                                        color = ReelColors.Faint,
+                                        fontSize = 11.sp,
+                                        lineHeight = 16.sp
+                                    )
                                 }
-                            ) {
-                                Text("一键导入并启用", color = ReelColors.Lamp, fontWeight = FontWeight.Bold)
+                            },
+                            confirmButton = {
+                                TextButton(
+                                    enabled = selectedIndices.isNotEmpty(),
+                                    onClick = {
+                                        val picked = shared.entries.filterIndexed { i, _ -> i in selectedIndices }
+                                        pendingSharedImport.value = null
+                                        updateScope.launch {
+                                            var ok = 0
+                                            var fail = 0
+                                            picked.forEach { entry ->
+                                                val res = runCatching {
+                                                    if (entry.rawJson.isNotBlank()) {
+                                                        repository.importConfigFromJson(entry.rawJson, entry.url.ifBlank { "share://${entry.name}" }, entry.name)
+                                                    } else {
+                                                        repository.importConfigFromUrl(entry.url, entry.name)
+                                                    }
+                                                }
+                                                if (res.isSuccess) ok++ else fail++
+                                            }
+                                            if (ok > 0) {
+                                                repository.acceptSpiderWarning()
+                                                repository.launchHomeRefreshInBackground(BuildConfig.TMDB_API_KEY, forceRestart = true)
+                                            }
+                                            val msg = if (fail > 0) "已导入 $ok 个影视源，$fail 个导入失败" else "已批量导入全部 $ok 个影视源并刷新首页"
+                                            Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                                        }
+                                    }
+                                ) {
+                                    Text("一键导入 ${selectedIndices.size} 个", color = ReelColors.Lamp, fontWeight = FontWeight.Bold)
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { pendingSharedImport.value = null }) {
+                                    Text("取消", color = ReelColors.Dim)
+                                }
                             }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = { pendingSharedImport.value = null }) {
-                                Text("取消", color = ReelColors.Dim)
-                            }
+                        )
+                    } else {
+                        val displayName = when (shared) {
+                            is PendingSharedImport.Url -> shared.name
+                            is PendingSharedImport.LocalJson -> shared.name
+                            is PendingSharedImport.Bundle -> ""
                         }
-                    )
+                        val detailText = when (shared) {
+                            is PendingSharedImport.Url -> "地址：${shared.url}"
+                            is PendingSharedImport.LocalJson -> "本地 JSON 配置文件（${shared.rawJson.length} 字符）"
+                            is PendingSharedImport.Bundle -> ""
+                        }
+                        AlertDialog(
+                            onDismissRequest = { pendingSharedImport.value = null },
+                            containerColor = ReelColors.Ink2,
+                            title = {
+                                Text(
+                                    text = "收到朋友分享的影视源",
+                                    fontFamily = FontFamily.Serif,
+                                    fontWeight = FontWeight.Bold,
+                                    color = ReelColors.Paper
+                                )
+                            },
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(displayName, color = ReelColors.Lamp, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                    Text(detailText, color = ReelColors.BodyText, fontSize = 12.5.sp, lineHeight = 18.sp)
+                                    Text(
+                                        "请确认来源可信后再导入（Type 3 爬虫源加载前会自动校验 MD5）。",
+                                        color = ReelColors.Dim,
+                                        fontSize = 11.5.sp,
+                                        lineHeight = 17.sp
+                                    )
+                                }
+                            },
+                            confirmButton = {
+                                TextButton(
+                                    onClick = {
+                                        pendingSharedImport.value = null
+                                        updateScope.launch {
+                                            runCatching {
+                                                when (shared) {
+                                                    is PendingSharedImport.Url -> repository.importConfigFromUrl(shared.url, shared.name)
+                                                    is PendingSharedImport.LocalJson -> repository.importConfigFromJson(shared.rawJson, "share://${shared.name}", shared.name)
+                                                    is PendingSharedImport.Bundle -> Unit
+                                                }
+                                                repository.acceptSpiderWarning()
+                                                repository.launchHomeRefreshInBackground(BuildConfig.TMDB_API_KEY, forceRestart = true)
+                                            }.onSuccess {
+                                                Toast.makeText(this@MainActivity, "已导入影视源「$displayName」并刷新首页", Toast.LENGTH_LONG).show()
+                                            }.onFailure { err ->
+                                                Toast.makeText(this@MainActivity, "导入失败：${err.message ?: "请检查源格式"}", Toast.LENGTH_LONG).show()
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Text("一键导入并启用", color = ReelColors.Lamp, fontWeight = FontWeight.Bold)
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { pendingSharedImport.value = null }) {
+                                    Text("取消", color = ReelColors.Dim)
+                                }
+                            }
+                        )
+                    }
                 }
 
                 pendingInvite?.let { invite ->

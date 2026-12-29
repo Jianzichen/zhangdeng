@@ -254,7 +254,8 @@ data class LamplitSyncSnapshot(
     val skipConfigs: List<SyncSkipConfig> = emptyList(),
     val customLists: List<SyncCustomList> = emptyList(),
     val homeSections: SyncHomeSectionsPayload? = null,
-    val overwriteSources: Boolean = false
+    val overwriteSources: Boolean = false,
+    val silent: Boolean = false
 )
 
 @Serializable

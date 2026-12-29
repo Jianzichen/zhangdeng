@@ -15,11 +15,21 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -300,6 +310,7 @@ class TvRemoteConfigViewModel @Inject constructor(
 }
 
 @SuppressLint("SetJavaScriptEnabled")
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TvRemoteConfigScreen(
     onBack: () -> Unit,
@@ -311,6 +322,7 @@ fun TvRemoteConfigScreen(
     val connectState by viewModel.connectState.collectAsState()
     val apkPushState by viewModel.apkPushState.collectAsState()
     var remoteSearchInput by remember { mutableStateOf("") }
+    var selectedMode by remember { mutableIntStateOf(0) } // 0=控制台, 1=无线遥控, 2=推送安装
     val busy by viewModel.busy.collectAsState()
     val snackbar = remember { SnackbarHostState() }
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -353,6 +365,7 @@ fun TvRemoteConfigScreen(
         val raw = result.contents?.trim().orEmpty()
         if (raw.isNotBlank()) {
             manualInput = raw
+            selectedMode = 0
             viewModel.connectToTv(raw)
         }
     }
@@ -374,9 +387,42 @@ fun TvRemoteConfigScreen(
         }
     }
 
+    val modeLabels = listOf("控制台", "无线遥控", "推送安装")
+
     Scaffold(
         containerColor = ReelColors.Ink,
-        snackbarHost = { SnackbarHost(snackbar) }
+        snackbarHost = { SnackbarHost(snackbar) },
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = "连接掌灯 TV",
+                        fontFamily = FontFamily.Serif,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 20.sp,
+                        color = ReelColors.Paper
+                    )
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = ReelColors.Paper)
+                    }
+                },
+                actions = {
+                    if (selectedMode == 0 && tvUrl != null) {
+                        TextButton(onClick = { showSyncSheet = true }) {
+                            Icon(Icons.Default.CloudUpload, contentDescription = null, tint = ReelColors.Lamp, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("推送源", color = ReelColors.Lamp, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
+                        }
+                        IconButton(onClick = ::launchScanner) {
+                            Icon(Icons.Default.QrCodeScanner, contentDescription = "重新扫码", tint = ReelColors.Paper)
+                        }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = ReelColors.Ink)
+            )
+        }
     ) { padding ->
         Column(
             modifier = Modifier
@@ -384,265 +430,362 @@ fun TvRemoteConfigScreen(
                 .background(ReelColors.Ink)
                 .padding(padding)
         ) {
-            Row(
+            SingleChoiceSegmentedButtonRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = ReelColors.Paper)
-                }
-                Text(
-                    text = "连接掌灯 TV",
-                    fontFamily = FontFamily.Serif,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 20.sp,
-                    color = ReelColors.Paper,
-                    modifier = Modifier.weight(1f)
-                )
-                if (tvUrl != null) {
-                    TextButton(onClick = { showSyncSheet = true }) {
-                        Icon(Icons.Default.CloudUpload, contentDescription = null, tint = ReelColors.Lamp, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("同步手机源", color = ReelColors.Lamp, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
-                    }
-                    IconButton(onClick = ::launchScanner) {
-                        Icon(Icons.Default.QrCodeScanner, contentDescription = "重新扫码", tint = ReelColors.Paper)
-                    }
-                }
-            }
-
-            // N10: Wireless D-Pad Remote & Keyboard Search Push to paired TV
-            if (pairedTv != null) {
-                Surface(
-                    color = ReelColors.Ink2,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, ReelColors.Line),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
-                ) {
-                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "无线遥控与键盘 · ${pairedTv.deviceName}",
-                            color = ReelColors.Lamp,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold
+                modeLabels.forEachIndexed { idx, label ->
+                    SegmentedButton(
+                        selected = selectedMode == idx,
+                        onClick = { selectedMode = idx },
+                        shape = SegmentedButtonDefaults.itemShape(index = idx, count = modeLabels.size),
+                        colors = SegmentedButtonDefaults.colors(
+                            activeContainerColor = ReelColors.Lamp.copy(alpha = 0.20f),
+                            activeContentColor = ReelColors.Lamp,
+                            inactiveContainerColor = ReelColors.Ink2,
+                            inactiveContentColor = ReelColors.Dim,
+                            activeBorderColor = ReelColors.Lamp.copy(alpha = 0.65f),
+                            inactiveBorderColor = ReelColors.Line
                         )
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                            listOf("LEFT" to "◀", "UP" to "▲", "OK" to "确认", "DOWN" to "▼", "RIGHT" to "▶").forEach { (k, lbl) ->
-                                OutlinedButton(
-                                    onClick = { viewModel.sendRemoteKey(k) },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                ) { Text(lbl, color = if (k == "OK") ReelColors.Lamp else ReelColors.Paper, fontSize = 13.sp) }
-                            }
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedTextField(
-                                value = remoteSearchInput,
-                                onValueChange = { remoteSearchInput = it },
-                                placeholder = { Text("输入片名推送到电视搜索", color = ReelColors.Faint, fontSize = 12.sp) },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Button(
-                                onClick = {
-                                    viewModel.sendRemoteSearch(remoteSearchInput)
-                                    remoteSearchInput = ""
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = ReelColors.Lamp, contentColor = ReelColors.LampInk),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                            ) { Text("推送", fontSize = 12.5.sp, fontWeight = FontWeight.Bold) }
-                        }
+                    ) {
+                        Text(label, fontSize = 13.sp, fontWeight = if (selectedMode == idx) FontWeight.Bold else FontWeight.Medium)
                     }
                 }
             }
 
-            // Feature #1: Phone downloads latest TV APK & pushes to TV for installation
-            TvApkPushCard(
-                state = apkPushState,
-                tvTargetUrl = effectiveTvTargetUrl,
-                onDownloadAndPush = { viewModel.downloadLatestTvApk(autoPushToUrl = effectiveTvTargetUrl) },
-                onDownloadOnly = { viewModel.downloadLatestTvApk(autoPushToUrl = null) },
-                onRepush = {
-                    val file = apkPushState.downloadedApkFile
-                    val target = effectiveTvTargetUrl
-                    if (file != null && target != null) viewModel.pushApkFileToTv(target, file)
-                },
-                onPickLocalApk = { apkPickerLauncher.launch("application/vnd.android.package-archive") },
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-            )
-
-            when (val cs = connectState) {
-                is TvConnectState.Idle -> {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 20.dp, vertical = 20.dp)
-                        .widthIn(max = 560.dp)
-                        .align(Alignment.CenterHorizontally),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Surface(
-                        color = ReelColors.Ink2,
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.dp, ReelColors.Line)
+            when (selectedMode) {
+                1 -> {
+                    // Dedicated M3 Wireless D-Pad Remote & Keyboard Search Push Tab
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(18.dp)
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(20.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Icon(Icons.Default.Tv, contentDescription = null, tint = ReelColors.Lamp, modifier = Modifier.size(26.dp))
-                                Text(
-                                    text = "扫码配置电视端",
-                                    fontFamily = FontFamily.Serif,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 19.sp,
-                                    color = ReelColors.Paper
-                                )
-                            }
-                            Text(
-                                text = "请确保手机与电视连接在同一 Wi-Fi，打开电视端「掌灯 TV」点击扫码按钮，扫描屏幕二维码即可：\n• 一键把手机已配置的影视源推送到电视\n• 远程新增/切换/删除电视影视源与直播源\n• 直接管理电视设置项与首页板块开关",
-                                color = ReelColors.BodyText,
-                                fontSize = 13.5.sp,
-                                lineHeight = 22.sp
-                            )
-                            Button(
-                                onClick = ::launchScanner,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = ReelColors.Lamp,
-                                    contentColor = ReelColors.LampInk
-                                ),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                            ) {
-                                Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(20.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text("扫码连接掌灯 TV", fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
-                            }
-                        }
-                    }
-
-                    Surface(
-                        color = ReelColors.Ink2,
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.dp, ReelColors.Line)
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text("或手动输入电视局域网地址", color = ReelColors.Dim, fontSize = 13.sp)
-                            OutlinedTextField(
-                                value = manualInput,
-                                onValueChange = { manualInput = it },
-                                placeholder = { Text("例如：http://192.168.100.27:9978", color = ReelColors.Faint) },
-                                singleLine = true,
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = ReelColors.Lamp,
-                                    unfocusedBorderColor = ReelColors.Line,
-                                    focusedTextColor = ReelColors.Paper,
-                                    unfocusedTextColor = ReelColors.Paper,
-                                    focusedContainerColor = ReelColors.Ink3,
-                                    unfocusedContainerColor = ReelColors.Ink3
-                                ),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            OutlinedButton(
-                                onClick = { viewModel.connectToTv(manualInput) },
-                                border = BorderStroke(1.dp, ReelColors.Lamp.copy(alpha = 0.5f)),
-                                shape = RoundedCornerShape(10.dp),
+                        if (pairedTv == null) {
+                            Surface(
+                                color = ReelColors.Ink2,
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(1.dp, ReelColors.Line),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text("连接电视", color = ReelColors.Lamp, fontWeight = FontWeight.SemiBold)
+                                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("未发现已入组的在线电视", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = 17.sp, color = ReelColors.Paper)
+                                    Text("请先在「设置 → 家庭同步组」邀请或扫码配对同一 Wi-Fi 的掌灯 TV，配对后即可在此使用无线方向键与键盘推搜。", color = ReelColors.Dim, fontSize = 13.sp, lineHeight = 19.sp)
+                                }
+                            }
+                        } else {
+                            Text("已配对：${pairedTv.deviceName}", color = ReelColors.Lamp, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+
+                            // Tactile Circular D-Pad
+                            Surface(
+                                color = ReelColors.Ink2,
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, ReelColors.Line),
+                                modifier = Modifier.size(216.dp)
+                            ) {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    IconButton(
+                                        onClick = { viewModel.sendRemoteKey("UP") },
+                                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp).size(52.dp)
+                                    ) { Icon(Icons.Default.KeyboardArrowUp, contentDescription = "上", tint = ReelColors.Paper, modifier = Modifier.size(34.dp)) }
+                                    IconButton(
+                                        onClick = { viewModel.sendRemoteKey("DOWN") },
+                                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp).size(52.dp)
+                                    ) { Icon(Icons.Default.KeyboardArrowDown, contentDescription = "下", tint = ReelColors.Paper, modifier = Modifier.size(34.dp)) }
+                                    IconButton(
+                                        onClick = { viewModel.sendRemoteKey("LEFT") },
+                                        modifier = Modifier.align(Alignment.CenterStart).padding(start = 12.dp).size(52.dp)
+                                    ) { Icon(Icons.Default.KeyboardArrowLeft, contentDescription = "左", tint = ReelColors.Paper, modifier = Modifier.size(34.dp)) }
+                                    IconButton(
+                                        onClick = { viewModel.sendRemoteKey("RIGHT") },
+                                        modifier = Modifier.align(Alignment.CenterEnd).padding(end = 12.dp).size(52.dp)
+                                    ) { Icon(Icons.Default.KeyboardArrowRight, contentDescription = "右", tint = ReelColors.Paper, modifier = Modifier.size(34.dp)) }
+                                    Surface(
+                                        onClick = { viewModel.sendRemoteKey("OK") },
+                                        color = ReelColors.Lamp,
+                                        shape = CircleShape,
+                                        modifier = Modifier.size(72.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text("OK", color = ReelColors.LampInk, fontWeight = FontWeight.Black, fontSize = 18.sp)
+                                        }
+                                    }
+                                }
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                FilledTonalButton(
+                                    onClick = { viewModel.sendRemoteKey("BACK") },
+                                    shape = RoundedCornerShape(22.dp),
+                                    colors = ButtonDefaults.filledTonalButtonColors(containerColor = ReelColors.Ink2, contentColor = ReelColors.Paper)
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("返回")
+                                }
+                                FilledTonalButton(
+                                    onClick = { viewModel.sendRemoteKey("HOME") },
+                                    shape = RoundedCornerShape(22.dp),
+                                    colors = ButtonDefaults.filledTonalButtonColors(containerColor = ReelColors.Ink2, contentColor = ReelColors.Paper)
+                                ) {
+                                    Icon(Icons.Default.Home, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("主页")
+                                }
+                                FilledTonalButton(
+                                    onClick = { viewModel.sendRemoteKey("MENU") },
+                                    shape = RoundedCornerShape(22.dp),
+                                    colors = ButtonDefaults.filledTonalButtonColors(containerColor = ReelColors.Ink2, contentColor = ReelColors.Paper)
+                                ) {
+                                    Icon(Icons.Default.Menu, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("菜单")
+                                }
+                            }
+
+                            Surface(
+                                color = ReelColors.Ink2,
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(1.dp, ReelColors.Line),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text("手机键盘推搜", color = ReelColors.Paper, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        OutlinedTextField(
+                                            value = remoteSearchInput,
+                                            onValueChange = { remoteSearchInput = it },
+                                            placeholder = { Text("输入片名直达电视搜索", color = ReelColors.Faint, fontSize = 12.5.sp) },
+                                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = ReelColors.Dim, modifier = Modifier.size(18.dp)) },
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Button(
+                                            enabled = remoteSearchInput.isNotBlank(),
+                                            onClick = {
+                                                viewModel.sendRemoteSearch(remoteSearchInput)
+                                                remoteSearchInput = ""
+                                            },
+                                            shape = RoundedCornerShape(22.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = ReelColors.Lamp, contentColor = ReelColors.LampInk),
+                                            modifier = Modifier.height(48.dp)
+                                        ) { Text("推送", fontWeight = FontWeight.Bold) }
+                                    }
+                                }
                             }
                         }
                     }
                 }
-                }
-                is TvConnectState.Connecting -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize().padding(24.dp),
-                        contentAlignment = Alignment.Center
+
+                2 -> {
+                    // Dedicated TV APK Download & Push Install Tab
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
+                        TvApkPushCard(
+                            state = apkPushState,
+                            tvTargetUrl = effectiveTvTargetUrl,
+                            onDownloadAndPush = { viewModel.downloadLatestTvApk(autoPushToUrl = effectiveTvTargetUrl) },
+                            onDownloadOnly = { viewModel.downloadLatestTvApk(autoPushToUrl = null) },
+                            onRepush = {
+                                val file = apkPushState.downloadedApkFile
+                                val target = effectiveTvTargetUrl
+                                if (file != null && target != null) viewModel.pushApkFileToTv(target, file)
+                            },
+                            onPickLocalApk = { apkPickerLauncher.launch("application/vnd.android.package-archive") }
+                        )
                         Surface(
                             color = ReelColors.Ink2,
                             shape = RoundedCornerShape(16.dp),
                             border = BorderStroke(1.dp, ReelColors.Line),
-                            modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth()
                         ) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("安全校验说明", color = ReelColors.Paper, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "• 手机端下载时强制校验 com.reel.tv 包名、签名证书与 SHA-256。\n• TV 端采用流式写入（32KB 缓冲），防止低内存电视盒子 OOM。",
+                                    color = ReelColors.Dim,
+                                    fontSize = 12.sp,
+                                    lineHeight = 19.sp
+                                )
+                            }
+                        }
+                    }
+                }
+
+                else -> {
+                    // Tab 0: Clean QR Connect + Web Console
+                    when (val cs = connectState) {
+                        is TvConnectState.Idle -> {
                             Column(
-                                modifier = Modifier.padding(24.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                                    .widthIn(max = 560.dp)
+                                    .align(Alignment.CenterHorizontally),
                                 verticalArrangement = Arrangement.spacedBy(14.dp)
                             ) {
-                                CircularProgressIndicator(color = ReelColors.Lamp, strokeWidth = 2.5.dp, modifier = Modifier.size(32.dp))
-                                Text("正在连接掌灯 TV…", color = ReelColors.Paper, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                                Text(cs.url, color = ReelColors.Dim, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("正在校验同一局域网连通性（最多 3.5 秒）", color = ReelColors.Faint, fontSize = 12.sp)
-                                OutlinedButton(onClick = { viewModel.cancelOrDisconnect() }, shape = RoundedCornerShape(10.dp)) {
-                                    Text("取消", color = ReelColors.Paper)
+                                Surface(
+                                    color = ReelColors.Ink2,
+                                    shape = RoundedCornerShape(16.dp),
+                                    border = BorderStroke(1.dp, ReelColors.Line)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(22.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            Box(
+                                                modifier = Modifier.size(44.dp).background(ReelColors.Lamp.copy(alpha = 0.14f), CircleShape),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(Icons.Default.Tv, contentDescription = null, tint = ReelColors.Lamp, modifier = Modifier.size(24.dp))
+                                            }
+                                            Text("扫码配置电视端", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = 19.sp, color = ReelColors.Paper)
+                                        }
+                                        Text(
+                                            text = "同一 Wi-Fi 下扫描电视端「掌灯 TV」二维码，即可远程推送源、管理直播源与设置项。",
+                                            color = ReelColors.Dim,
+                                            fontSize = 13.5.sp,
+                                            lineHeight = 20.sp
+                                        )
+                                        Button(
+                                            onClick = ::launchScanner,
+                                            colors = ButtonDefaults.buttonColors(containerColor = ReelColors.Lamp, contentColor = ReelColors.LampInk),
+                                            shape = RoundedCornerShape(22.dp),
+                                            modifier = Modifier.fillMaxWidth().height(46.dp)
+                                        ) {
+                                            Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(20.dp))
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("扫码连接掌灯 TV", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                        }
+                                    }
+                                }
+
+                                Surface(
+                                    color = ReelColors.Ink2,
+                                    shape = RoundedCornerShape(16.dp),
+                                    border = BorderStroke(1.dp, ReelColors.Line)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(18.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Text("手动输入电视地址", color = ReelColors.Dim, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                                        OutlinedTextField(
+                                            value = manualInput,
+                                            onValueChange = { manualInput = it },
+                                            placeholder = { Text("http://192.168.100.27:9978", color = ReelColors.Faint) },
+                                            singleLine = true,
+                                            colors = OutlinedTextFieldDefaults.colors(
+                                                focusedBorderColor = ReelColors.Lamp,
+                                                unfocusedBorderColor = ReelColors.Line,
+                                                focusedTextColor = ReelColors.Paper,
+                                                unfocusedTextColor = ReelColors.Paper,
+                                                focusedContainerColor = ReelColors.Ink3,
+                                                unfocusedContainerColor = ReelColors.Ink3
+                                            ),
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        FilledTonalButton(
+                                            onClick = { viewModel.connectToTv(manualInput) },
+                                            colors = ButtonDefaults.filledTonalButtonColors(containerColor = ReelColors.Ink3, contentColor = ReelColors.Lamp),
+                                            shape = RoundedCornerShape(22.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text("连接电视", fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
                                 }
                             }
                         }
-                    }
-                }
-                is TvConnectState.Error -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize().padding(24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Surface(
-                            color = ReelColors.Ink2,
-                            shape = RoundedCornerShape(16.dp),
-                            border = BorderStroke(1.dp, ReelColors.LiveRed.copy(alpha = 0.45f)),
-                            modifier = Modifier.widthIn(max = 440.dp).fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(22.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                        is TvConnectState.Connecting -> {
+                            Box(
+                                modifier = Modifier.fillMaxSize().padding(24.dp),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Text("无法连接掌灯 TV", color = ReelColors.Paper, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = 19.sp)
-                                Text(cs.reason, color = ReelColors.LiveRed, fontSize = 13.5.sp, lineHeight = 20.sp)
-                                if (cs.url.isNotBlank()) {
-                                    Text("目标地址：${cs.url}", color = ReelColors.Dim, fontSize = 12.sp)
-                                }
-                                Text(
-                                    text = "排查建议：\n• 确认手机与电视连接同一个路由器 Wi-Fi（非访客网络）\n• 手机关闭 VPN 或临时关闭移动数据\n• 电视端打开「掌灯 TV → 扫码按钮」后再试",
-                                    color = ReelColors.BodyText,
-                                    fontSize = 12.5.sp,
-                                    lineHeight = 20.sp
-                                )
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Button(
-                                        onClick = { viewModel.connectToTv(cs.url) },
-                                        colors = ButtonDefaults.buttonColors(containerColor = ReelColors.Lamp, contentColor = ReelColors.LampInk),
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) { Text("重试连接", fontWeight = FontWeight.Bold) }
-                                    OutlinedButton(
-                                        onClick = ::launchScanner,
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) { Text("重新扫码", color = ReelColors.Paper) }
-                                }
-                                TextButton(onClick = { viewModel.cancelOrDisconnect() }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-                                    Text("返回手动输入", color = ReelColors.Dim, fontSize = 12.5.sp)
+                                Surface(
+                                    color = ReelColors.Ink2,
+                                    shape = RoundedCornerShape(16.dp),
+                                    border = BorderStroke(1.dp, ReelColors.Line),
+                                    modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(24.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                                    ) {
+                                        CircularProgressIndicator(color = ReelColors.Lamp, strokeWidth = 2.5.dp, modifier = Modifier.size(32.dp))
+                                        Text("正在连接掌灯 TV…", color = ReelColors.Paper, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                                        Text(cs.url, color = ReelColors.Dim, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("正在校验同一局域网连通性（最多 3.5 秒）", color = ReelColors.Faint, fontSize = 12.sp)
+                                        OutlinedButton(onClick = { viewModel.cancelOrDisconnect() }, shape = RoundedCornerShape(22.dp)) {
+                                            Text("取消", color = ReelColors.Paper)
+                                        }
+                                    }
                                 }
                             }
                         }
-                    }
-                }
-                is TvConnectState.Connected -> {
-                    val activeUrl = cs.url
-                    AndroidView(
-                        factory = { ctx ->
+                        is TvConnectState.Error -> {
+                            Box(
+                                modifier = Modifier.fillMaxSize().padding(24.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Surface(
+                                    color = ReelColors.Ink2,
+                                    shape = RoundedCornerShape(16.dp),
+                                    border = BorderStroke(1.dp, ReelColors.LiveRed.copy(alpha = 0.45f)),
+                                    modifier = Modifier.widthIn(max = 440.dp).fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(22.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Text("无法连接掌灯 TV", color = ReelColors.Paper, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = 19.sp)
+                                        Text(cs.reason, color = ReelColors.LiveRed, fontSize = 13.5.sp, lineHeight = 20.sp)
+                                        if (cs.url.isNotBlank()) {
+                                            Text("目标地址：${cs.url}", color = ReelColors.Dim, fontSize = 12.sp)
+                                        }
+                                        Text(
+                                            text = "排查建议：\n• 确认手机与电视连接同一个路由器 Wi-Fi（非访客网络）\n• 手机关闭 VPN 或临时关闭移动数据\n• 电视端打开「掌灯 TV → 扫码按钮」后再试",
+                                            color = ReelColors.BodyText,
+                                            fontSize = 12.5.sp,
+                                            lineHeight = 20.sp
+                                        )
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            Button(
+                                                onClick = { viewModel.connectToTv(cs.url) },
+                                                colors = ButtonDefaults.buttonColors(containerColor = ReelColors.Lamp, contentColor = ReelColors.LampInk),
+                                                shape = RoundedCornerShape(22.dp),
+                                                modifier = Modifier.weight(1f)
+                                            ) { Text("重试连接", fontWeight = FontWeight.Bold) }
+                                            FilledTonalButton(
+                                                onClick = ::launchScanner,
+                                                colors = ButtonDefaults.filledTonalButtonColors(containerColor = ReelColors.Ink3, contentColor = ReelColors.Paper),
+                                                shape = RoundedCornerShape(22.dp),
+                                                modifier = Modifier.weight(1f)
+                                            ) { Text("重新扫码") }
+                                        }
+                                        TextButton(onClick = { viewModel.cancelOrDisconnect() }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                                            Text("返回手动输入", color = ReelColors.Dim, fontSize = 12.5.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        is TvConnectState.Connected -> {
+                            val activeUrl = cs.url
+                            AndroidView(
+                                factory = { ctx ->
                             WebView(ctx).apply {
                                 setBackgroundColor(ReelColors.Ink.toArgb())
                                 settings.javaScriptEnabled = true
@@ -687,6 +830,8 @@ fun TvRemoteConfigScreen(
                             .fillMaxWidth()
                             .weight(1f)
                     )
+                        }
+                    }
                 }
             }
         }

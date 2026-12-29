@@ -198,6 +198,9 @@ class PlayerActivity : ComponentActivity() {
                         if (!enabled) PlayerExtrasHelper.cancelBackgroundAudioNotification(this@PlayerActivity)
                     },
                     onRegisterImmediateSave = { saver -> onImmediateSave = saver },
+                    onCheckActiveSourceState = { sk ->
+                        repository.hasAnyEnabledSource() to repository.isSiteKeyEnabled(sk)
+                    },
                     onLoadRoutesInBackground = {
                         if (siteKey.isNotBlank() && vodId.isNotBlank()) {
                             val single = repository.resolveSingleSiteRoutes(mediaId, siteKey, siteName, vodId, routeFlag)
@@ -430,6 +433,7 @@ private fun PlayerScreen(
     backdropUrl: String?,
     onBgAudioChanged: (Boolean, String, String) -> Unit,
     onRegisterImmediateSave: (() -> Unit) -> Unit,
+    onCheckActiveSourceState: suspend (siteKey: String) -> Pair<Boolean, Boolean>,
     onLoadRoutesInBackground: suspend () -> List<PlayRoute>,
     onBackfillSnapshot: suspend (PlayRoute, Int, Episode) -> Unit,
     onPrewarmEpisode: (PlayRoute, Episode) -> Unit,
@@ -605,18 +609,39 @@ private fun PlayerScreen(
                         }
                     }
                 } else if (activeUrl.isNotBlank() && activeSiteKey.isNotBlank()) {
-                    // NEVER silently hijack activeRouteIdx = 0 with an unrelated/English route!
-                    val synthetic = PlayRoute(
-                        siteKey = activeSiteKey,
-                        siteName = siteName.ifBlank { "上次源" },
-                        vodId = vodId,
-                        flag = activeFlag,
-                        episodes = listOf(Episode(index = activeEpIndex + 1, name = activeEpName.ifBlank { "当前集" }, playUrl = activeUrl))
-                    )
-                    currentRoutes = listOf(synthetic) + loaded.filter {
-                        "${it.siteKey}|${it.flag}|${it.vodId}" != "${synthetic.siteKey}|${synthetic.flag}|${synthetic.vodId}"
+                    val (_, siteStillEnabled) = onCheckActiveSourceState(activeSiteKey)
+                    if (siteStillEnabled) {
+                        // NEVER silently hijack activeRouteIdx = 0 with an unrelated/English route!
+                        val synthetic = PlayRoute(
+                            siteKey = activeSiteKey,
+                            siteName = siteName.ifBlank { "上次源" },
+                            vodId = vodId,
+                            flag = activeFlag,
+                            episodes = listOf(Episode(index = activeEpIndex + 1, name = activeEpName.ifBlank { "当前集" }, playUrl = activeUrl))
+                        )
+                        currentRoutes = listOf(synthetic) + loaded.filter {
+                            "${it.siteKey}|${it.flag}|${it.vodId}" != "${synthetic.siteKey}|${synthetic.flag}|${synthetic.vodId}"
+                        }
+                        activeRouteIdx = 0
+                    } else {
+                        currentRoutes = loaded
+                        activeRouteIdx = 0
+                        val eps = loaded[0].episodes
+                        val resolvedEpIdx = eps.indexOfFirst { activeEpName.isNotBlank() && it.name == activeEpName }
+                            .takeIf { it >= 0 }
+                            ?: activeEpIndex.coerceIn(0, (eps.size - 1).coerceAtLeast(0))
+                        val ep = eps.getOrNull(resolvedEpIdx)
+                        if (ep != null) {
+                            activeSiteKey = loaded[0].siteKey
+                            activeFlag = loaded[0].flag
+                            activeEpIndex = resolvedEpIdx
+                            activeEpName = ep.name
+                            activeUrl = ep.playUrl
+                            scope.launch(Dispatchers.IO) {
+                                runCatching { onBackfillSnapshot(loaded[0], resolvedEpIdx, ep) }
+                            }
+                        }
                     }
-                    activeRouteIdx = 0
                 } else {
                     currentRoutes = loaded
                     activeRouteIdx = 0
@@ -1021,6 +1046,20 @@ private fun PlayerScreen(
             val curRoute = currentRoutes.getOrNull(activeRouteIdx)
             if (curRoute?.routeType == com.reel.core.model.RouteType.CLOUD_DRIVE) {
                 errorMsg = "该线路为${curRoute.cloudDisplayName ?: "网盘"}资源，需在网盘 App 或官网登录后使用"
+                return@LaunchedEffect
+            }
+            // Hard guard: NEVER connect to a deleted/disabled source!
+            val (hasAnySource, siteEnabled) = onCheckActiveSourceState(activeSiteKey)
+            if (!hasAnySource) {
+                isLoadingStage = null
+                isPlaying = false
+                errorMsg = "当前未启用任何影视源，请先导入或开启影视源"
+                return@LaunchedEffect
+            }
+            if (!siteEnabled) {
+                refreshedSitesThisSession.add("$activeSiteKey|$activeEpIndex")
+                isLoadingStage = null
+                handleFailureAndAutoSwitch("source_deleted", "原播放源已删除或停用，且未找到其他可用源")
                 return@LaunchedEffect
             }
             errorMsg = null

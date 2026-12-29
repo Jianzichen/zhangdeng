@@ -5,6 +5,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -13,12 +14,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.*
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,6 +49,7 @@ import com.reel.core.designsystem.theme.ReelColors
 import com.reel.core.model.*
 import com.reel.phone.BuildConfig
 import com.reel.phone.share.ShareChannel
+import com.reel.phone.share.SharedSourceBundleEntry
 import com.reel.phone.share.SharedSourcePayload
 import com.reel.phone.share.SourceShareHelper
 import androidx.compose.ui.graphics.asImageBitmap
@@ -359,11 +367,51 @@ class SourcesViewModel @Inject constructor(
 
     suspend fun getRawJson(configId: String): String? = repository.getSourceConfigRawJson(configId)
 
+    fun importSourceBundle(entries: List<SharedSourceBundleEntry>) {
+        if (entries.isEmpty()) return
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true, multiRepos = emptyList()) }
+            var ok = 0
+            var fail = 0
+            entries.forEach { entry ->
+                val res = runCatching {
+                    if (entry.rawJson.isNotBlank()) {
+                        repository.importConfigFromJson(
+                            entry.rawJson,
+                            entry.url.ifBlank { "share://${entry.name}" },
+                            entry.name
+                        )
+                    } else {
+                        repository.importConfigFromUrl(entry.url, entry.name)
+                    }
+                }
+                if (res.isSuccess) ok++ else fail++
+            }
+            if (ok > 0) {
+                repository.acceptSpiderWarning()
+                repository.launchHomeRefreshInBackground(BuildConfig.TMDB_API_KEY, forceRestart = true)
+            }
+            val msg = if (fail > 0) "已导入 $ok 个影视源，$fail 个失败" else "导入成功：已批量导入 $ok 个影视源并刷新首页"
+            _state.update { it.copy(busy = false, message = msg) }
+        }
+    }
+
+    suspend fun buildAllBundleEntries(): List<SharedSourceBundleEntry> =
+        _state.value.configs.map { cfg ->
+            val isHttp = cfg.url.startsWith("http://", true) || cfg.url.startsWith("https://", true)
+            SharedSourceBundleEntry(
+                name = cfg.name,
+                url = if (isHttp) cfg.url else "",
+                rawJson = if (!isHttp) repository.getSourceConfigRawJson(cfg.id).orEmpty() else ""
+            )
+        }.filter { it.url.isNotBlank() || it.rawJson.isNotBlank() }
+
     fun consumeMessage() {
         _state.update { it.copy(message = null) }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SourcesScreen(
     onBack: () -> Unit,
@@ -379,6 +427,11 @@ fun SourcesScreen(
     var urlInput by remember { mutableStateOf("") }
     var detectedClipUrl by remember { mutableStateOf<String?>(null) }
     var detectedSharedSource by remember { mutableStateOf<SharedSourcePayload?>(null) }
+    var detectedSharedBundle by remember { mutableStateOf<List<SharedSourceBundleEntry>?>(null) }
+    var pendingBundleConfirm by remember { mutableStateOf<List<SharedSourceBundleEntry>?>(null) }
+    var showAddSheet by remember { mutableStateOf(false) }
+    var showBatchShareSheet by remember { mutableStateOf(false) }
+    var sitesExpanded by remember { mutableStateOf(false) }
     var pendingShareConfig by remember { mutableStateOf<SourceConfig?>(null) }
     var pendingShareRawJson by remember { mutableStateOf<String?>(null) }
     val uiScope = rememberCoroutineScope()
@@ -388,33 +441,50 @@ fun SourcesScreen(
     var pendingDelete by remember { mutableStateOf<SourceConfig?>(null) }
     var siteFilter by remember { mutableStateOf("全部") }
 
-    // Smart clipboard URL & shared source token detection
+    // Smart clipboard bundle / single shared source / URL detection
     LaunchedEffect(activeTab) {
         if (activeTab == 0) {
             val clip = clipboard.getText()?.text?.trim().orEmpty()
-            val shared = SourceShareHelper.parseSharedSourceText(clip)
-            if (shared != null && shared.url != urlInput) {
-                detectedSharedSource = shared
-                detectedClipUrl = null
-            } else if ((clip.startsWith("http://", true) || clip.startsWith("https://", true)) &&
-                clip.length < 500 &&
-                clip != urlInput
-            ) {
-                detectedSharedSource = null
-                detectedClipUrl = clip
+            val bundle = SourceShareHelper.parseSharedBundleText(clip)
+            val shared = if (bundle == null) SourceShareHelper.parseSharedSourceText(clip) else null
+            when {
+                bundle != null -> {
+                    detectedSharedBundle = bundle
+                    detectedSharedSource = null
+                    detectedClipUrl = null
+                }
+                shared != null && shared.url != urlInput -> {
+                    detectedSharedBundle = null
+                    detectedSharedSource = shared
+                    detectedClipUrl = null
+                }
+                (clip.startsWith("http://", true) || clip.startsWith("https://", true)) &&
+                    clip.length < 500 &&
+                    clip != urlInput -> {
+                    detectedSharedBundle = null
+                    detectedSharedSource = null
+                    detectedClipUrl = clip
+                }
             }
         }
     }
 
     val qrLauncher = rememberLauncherForActivityResult(ScanContract()) { res ->
         val content = res.contents?.trim().orEmpty()
+        val bundle = SourceShareHelper.parseSharedBundleText(content)
+        if (bundle != null) {
+            pendingBundleConfirm = bundle
+            return@rememberLauncherForActivityResult
+        }
         val shared = SourceShareHelper.parseSharedSourceText(content)
         if (shared != null) {
             nameInput = shared.name
             urlInput = shared.url
+            showAddSheet = false
             viewModel.requestImportUrl(shared.url, shared.name)
         } else if (content.startsWith("http://", true) || content.startsWith("https://", true)) {
             urlInput = content
+            showAddSheet = false
             viewModel.requestImportUrl(content, nameInput)
         }
     }
@@ -424,8 +494,15 @@ fun SourcesScreen(
             val raw = runCatching {
                 context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             }.getOrDefault("")
-            val name = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "本地配置" } ?: "本地配置"
-            viewModel.importLocalJson(raw, name)
+            val bundle = SourceShareHelper.parseSharedBundleJson(raw)
+            if (bundle != null) {
+                showAddSheet = false
+                pendingBundleConfirm = bundle
+            } else {
+                val name = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "本地配置" } ?: "本地配置"
+                showAddSheet = false
+                viewModel.importLocalJson(raw, name)
+            }
         }
     }
 
@@ -434,6 +511,7 @@ fun SourcesScreen(
             if (msg.startsWith("导入成功")) {
                 nameInput = ""
                 urlInput = ""
+                showAddSheet = false
             }
             snackbar.showSnackbar(msg)
             viewModel.consumeMessage()
@@ -442,308 +520,339 @@ fun SourcesScreen(
 
     Scaffold(
         containerColor = ReelColors.Ink,
-        snackbarHost = { SnackbarHost(snackbar) }
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding),
-            contentPadding = PaddingValues(bottom = 48.dp)
-        ) {
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+        snackbarHost = { SnackbarHost(snackbar) },
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        if (activeTab == 0) "影视源设置" else "TMDB 元数据",
+                        fontFamily = FontFamily.Serif,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 20.sp,
+                        color = ReelColors.Paper
+                    )
+                },
+                navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = ReelColors.Paper)
                     }
-                    Text(
-                        if (activeTab == 0) "影视源设置" else "TMDB 设置",
-                        fontFamily = FontFamily.Serif,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 21.sp,
-                        color = ReelColors.Paper
-                    )
-                }
-            }
-
+                },
+                actions = {
+                    if (activeTab == 0 && state.configs.isNotEmpty()) {
+                        IconButton(onClick = { showBatchShareSheet = true }) {
+                            Icon(Icons.Default.Share, contentDescription = "批量分享全部源", tint = ReelColors.Lamp)
+                        }
+                        if (state.scanProgress.running) {
+                            IconButton(onClick = { viewModel.cancelCompatibilityScan() }) {
+                                Icon(Icons.Default.Close, contentDescription = "取消扫描", tint = ReelColors.LiveRed)
+                            }
+                        } else {
+                            IconButton(
+                                enabled = !state.busy,
+                                onClick = { viewModel.startCompatibilityScan() }
+                            ) {
+                                Icon(Icons.Default.Speed, contentDescription = "站点测速", tint = ReelColors.Paper)
+                            }
+                        }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = ReelColors.Ink)
+            )
+        },
+        floatingActionButton = {
             if (activeTab == 0) {
-            // Import TVBox Config URL
-            item {
-                Spacer(Modifier.height(10.dp))
-                SectionHeader("导入配置", "支持 JSON / CMS 影视源配置")
-                Spacer(Modifier.height(10.dp))
-                Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (detectedSharedSource != null && urlInput.isBlank()) {
-                        val s = detectedSharedSource!!
+                ExtendedFloatingActionButton(
+                    onClick = { showAddSheet = true },
+                    containerColor = ReelColors.Lamp,
+                    contentColor = ReelColors.LampInk,
+                    icon = { Icon(Icons.Default.Add, contentDescription = null) },
+                    text = { Text("添加影视源", fontWeight = FontWeight.Bold) }
+                )
+            }
+        }
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(padding),
+            contentPadding = PaddingValues(top = 8.dp, bottom = 96.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            if (activeTab == 0) {
+                // Smart Clipboard Detection Banner (only visible when actionable)
+                if (detectedSharedBundle != null) {
+                    val bundle = detectedSharedBundle!!
+                    item(key = "clip_bundle") {
                         Surface(
                             color = ReelColors.Lamp.copy(alpha = 0.14f),
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, ReelColors.Lamp.copy(alpha = 0.6f)),
-                            modifier = Modifier.fillMaxWidth()
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, ReelColors.Lamp.copy(alpha = 0.55f)),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(Icons.Default.Share, contentDescription = null, tint = ReelColors.Lamp, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.Share, contentDescription = null, tint = ReelColors.Lamp, modifier = Modifier.size(18.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text("检测到朋友分享的影视源：${s.name}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ReelColors.Lamp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(s.url, fontSize = 11.sp, color = ReelColors.Dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("检测到 ${bundle.size} 个好友分享的影视源", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = ReelColors.Lamp)
+                                    Text(bundle.joinToString(" · ") { it.name }, fontSize = 11.5.sp, color = ReelColors.Dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                TextButton(onClick = {
+                                    detectedSharedBundle = null
+                                    pendingBundleConfirm = bundle
+                                }) { Text("批量导入", color = ReelColors.Lamp, fontWeight = FontWeight.Bold) }
+                            }
+                        }
+                    }
+                } else if (detectedSharedSource != null) {
+                    val s = detectedSharedSource!!
+                    item(key = "clip_single") {
+                        Surface(
+                            color = ReelColors.Lamp.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, ReelColors.Lamp.copy(alpha = 0.55f)),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(Icons.Default.Share, contentDescription = null, tint = ReelColors.Lamp, modifier = Modifier.size(18.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text("检测到分享源：${s.name}", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = ReelColors.Lamp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(s.url, fontSize = 11.5.sp, color = ReelColors.Dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 TextButton(onClick = {
                                     detectedSharedSource = null
-                                    nameInput = s.name
-                                    urlInput = s.url
                                     viewModel.requestImportUrl(s.url, s.name)
-                                }) { Text("一键导入", color = ReelColors.Lamp, fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                                }) { Text("一键导入", color = ReelColors.Lamp, fontWeight = FontWeight.Bold) }
                             }
                         }
-                    } else if (detectedClipUrl != null && urlInput.isBlank()) {
+                    }
+                } else if (detectedClipUrl != null) {
+                    item(key = "clip_url") {
                         Surface(
                             color = ReelColors.Lamp.copy(alpha = 0.12f),
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, ReelColors.Lamp.copy(alpha = 0.5f)),
-                            modifier = Modifier.fillMaxWidth()
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, ReelColors.Lamp.copy(alpha = 0.48f)),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(Icons.Default.ContentPaste, contentDescription = null, tint = ReelColors.Lamp, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.ContentPaste, contentDescription = null, tint = ReelColors.Lamp, modifier = Modifier.size(18.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text("检测到剪贴板源地址", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = ReelColors.Lamp)
-                                    Text(detectedClipUrl!!, fontSize = 11.sp, color = ReelColors.Dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("检测到剪贴板源地址", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = ReelColors.Lamp)
+                                    Text(detectedClipUrl!!, fontSize = 11.5.sp, color = ReelColors.Dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 TextButton(onClick = {
                                     urlInput = detectedClipUrl!!
                                     detectedClipUrl = null
-                                }) { Text("填入", color = ReelColors.Lamp, fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                                    showAddSheet = true
+                                }) { Text("导入", color = ReelColors.Lamp, fontWeight = FontWeight.Bold) }
                             }
                         }
                     }
-                    OutlinedTextField(
-                        value = nameInput,
-                        onValueChange = { nameInput = it },
-                        label = { Text("源名称") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = urlInput,
-                        onValueChange = { urlInput = it },
-                        label = { Text("源地址") },
-                        placeholder = { Text("https://…/config.json", color = ReelColors.Faint) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        Button(
-                            onClick = { viewModel.requestImportUrl(urlInput, nameInput) },
-                            enabled = !state.busy && urlInput.isNotBlank(),
-                            shape = RoundedCornerShape(21.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = ReelColors.Lamp, contentColor = ReelColors.LampInk)
-                        ) { Text("导入配置", fontWeight = FontWeight.Bold) }
-                        OutlinedButton(
-                            onClick = {
-                                val opts = ScanOptions().apply {
-                                    setCaptureActivity(PortraitCaptureActivity::class.java)
-                                    setPrompt("对准影视源二维码扫描")
-                                    setBeepEnabled(false)
-                                    setOrientationLocked(true)
-                                }
-                                qrLauncher.launch(opts)
-                            },
-                            enabled = !state.busy,
-                            shape = RoundedCornerShape(21.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Icon(Icons.Default.QrCodeScanner, contentDescription = null, tint = ReelColors.Paper, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("扫码", color = ReelColors.Paper, fontSize = 13.sp)
-                        }
-                        OutlinedButton(
-                            onClick = { fileLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
-                            enabled = !state.busy,
-                            shape = RoundedCornerShape(21.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Icon(Icons.Default.FolderOpen, contentDescription = null, tint = ReelColors.Paper, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("本地文件", color = ReelColors.Paper, fontSize = 13.sp)
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (state.scanProgress.running) {
-                            OutlinedButton(
-                                onClick = { viewModel.cancelCompatibilityScan() },
-                                shape = RoundedCornerShape(21.dp)
-                            ) { Text("取消扫描", color = ReelColors.LiveRed) }
-                        } else {
-                            OutlinedButton(
-                                onClick = { viewModel.startCompatibilityScan() },
-                                enabled = !state.busy && state.configs.isNotEmpty(),
-                                shape = RoundedCornerShape(21.dp)
-                            ) { Text("站点测速", color = ReelColors.Paper) }
-                        }
-                    }
-                    if (BuildConfig.DEBUG) {
-                        OutlinedButton(
-                            onClick = { viewModel.runType3Spike() },
-                            enabled = !state.busy && !state.scanProgress.running && state.configs.isNotEmpty(),
-                            shape = RoundedCornerShape(21.dp)
-                        ) {
-                            Text(
-                                if (state.busy) "正在执行尖峰自检…" else "Type3 尖峰自检 (Debug)",
-                                color = ReelColors.Lamp
-                            )
-                        }
-                    }
-                    Text(
-                        "支持标准 CMS（Type 0/1）与 Type 3 Jar 爬虫源；JS 爬虫源暂不支持并会自动标注。请仅导入可信配置，Jar 仅从配置地址加载并在加载前校验 MD5。",
-                        fontSize = 11.5.sp,
-                        lineHeight = 17.sp,
-                        color = ReelColors.Faint
-                    )
                 }
-            }
 
-            // Compatibility scan progress / summary card
-            if (state.scanProgress.total > 0) {
-                val p = state.scanProgress
-                item {
-                    Spacer(Modifier.height(16.dp))
-                    Surface(
-                        color = ReelColors.Ink2,
-                        shape = RoundedCornerShape(6.dp),
-                        border = BorderStroke(1.dp, ReelColors.Line),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)
-                    ) {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = when {
-                                        p.running -> "兼容扫描中 (${p.completed}/${p.total})"
-                                        p.cancelled -> "扫描已取消 (${p.completed}/${p.total})"
-                                        else -> "兼容扫描结果 (${p.completed}/${p.total})"
-                                    },
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = ReelColors.Paper
-                                )
-                                if (!p.running) {
-                                    TextButton(
-                                        onClick = {
-                                            clipboard.setText(AnnotatedString(viewModel.buildScanReportText()))
+                // Compatibility scan progress / summary card
+                if (state.scanProgress.total > 0) {
+                    val p = state.scanProgress
+                    item(key = "scan_summary") {
+                        Surface(
+                            color = ReelColors.Ink2,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, ReelColors.Line),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                        ) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = when {
+                                            p.running -> "站点测速中 (${p.completed}/${p.total})"
+                                            p.cancelled -> "测速已取消 (${p.completed}/${p.total})"
+                                            else -> "测速结果 (${p.completed}/${p.total})"
                                         },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                                    ) {
-                                        Text("复制报告", fontSize = 12.sp, color = ReelColors.Lamp)
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = ReelColors.Paper
+                                    )
+                                    if (!p.running) {
+                                        TextButton(
+                                            onClick = { clipboard.setText(AnnotatedString(viewModel.buildScanReportText())) },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                        ) { Text("复制报告", fontSize = 12.sp, color = ReelColors.Lamp) }
                                     }
                                 }
-                            }
-                            if (p.running && p.total > 0) {
-                                LinearProgressIndicator(
-                                    progress = { p.completed.toFloat() / p.total.toFloat() },
-                                    color = ReelColors.Lamp,
-                                    trackColor = ReelColors.Ink3,
-                                    modifier = Modifier.fillMaxWidth().height(3.dp)
-                                )
-                                if (p.currentSiteName.isNotBlank()) {
-                                    Text("正在探活：${p.currentSiteName}", fontSize = 11.5.sp, color = ReelColors.Dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (p.running && p.total > 0) {
+                                    LinearProgressIndicator(
+                                        progress = { p.completed.toFloat() / p.total.toFloat() },
+                                        color = ReelColors.Lamp,
+                                        trackColor = ReelColors.Ink3,
+                                        modifier = Modifier.fillMaxWidth().height(3.dp)
+                                    )
+                                    if (p.currentSiteName.isNotBlank()) {
+                                        Text("正在探活：${p.currentSiteName}", fontSize = 11.5.sp, color = ReelColors.Dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                                Text("成功 ${p.succeeded}  ·  失败 ${p.failed}  ·  JS 跳过 ${p.skippedJs}", fontSize = 12.sp, color = ReelColors.Lamp)
+                                val topFails = p.failureTopCategories()
+                                if (topFails.isNotEmpty()) {
+                                    Text(
+                                        "失败分类：" + topFails.joinToString(" · ") { "${it.first.label} ${it.second}" },
+                                        fontSize = 11.5.sp,
+                                        color = ReelColors.Dim
+                                    )
                                 }
                             }
-                            Text(
-                                "成功 ${p.succeeded}  ·  失败 ${p.failed}  ·  JS 跳过 ${p.skippedJs}",
-                                fontSize = 12.sp,
-                                color = ReelColors.Lamp
-                            )
-                            val topFails = p.failureTopCategories()
-                            if (topFails.isNotEmpty()) {
-                                Text(
-                                    "失败分类：" + topFails.joinToString(" · ") { "${it.first.label} ${it.second}" },
-                                    fontSize = 11.5.sp,
-                                    color = ReelColors.Dim
-                                )
+                        }
+                    }
+                }
+
+                // Multi-repo picker if detected
+                if (state.multiRepos.isNotEmpty()) {
+                    item(key = "multi_repo_header") {
+                        SectionHeader("选择子仓", "${state.multiRepos.size} 个")
+                    }
+                    items(state.multiRepos) { repo ->
+                        Surface(
+                            onClick = { viewModel.requestImportUrl(repo.url) },
+                            color = ReelColors.Ink2,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, ReelColors.Line),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                        ) {
+                            Column(Modifier.padding(14.dp)) {
+                                Text(repo.name, color = ReelColors.Paper, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                Text(repo.url, color = ReelColors.Faint, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
                 }
-            }
 
-            // Multi-repo picker if detected
-            if (state.multiRepos.isNotEmpty()) {
-                item {
-                    Spacer(Modifier.height(20.dp))
-                    SectionHeader("选择子仓", "${state.multiRepos.size} 个")
-                    Spacer(Modifier.height(8.dp))
-                }
-                items(state.multiRepos) { repo ->
-                    Surface(
-                        onClick = { viewModel.requestImportUrl(repo.url) },
-                        color = ReelColors.Ink2,
-                        shape = RoundedCornerShape(6.dp),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)
-                    ) {
-                        Column(Modifier.padding(14.dp)) {
-                            Text(repo.name, color = ReelColors.Paper, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                            Text(repo.url, color = ReelColors.Faint, fontSize = 11.5.sp)
-                        }
-                    }
-                }
-            }
-
-            // Saved Configs (multi-source enablement)
-            if (state.configs.isNotEmpty()) {
-                val enabledCount = state.configs.count { it.isActive }
-                item {
-                    Spacer(Modifier.height(24.dp))
-                    SectionHeader(
-                        "已导入配置",
-                        if (enabledCount >= 2) "已同开 $enabledCount 个 · CMS优先" else "已启用 $enabledCount / ${state.configs.size} 个"
-                    )
-                    Spacer(Modifier.height(10.dp))
-                }
-                items(state.configs, key = { it.id }) { cfg ->
-                    val isZeroSite = cfg.sites.isEmpty() && cfg.lives.isEmpty()
-                    Surface(
-                        onClick = { if (!isZeroSite) viewModel.requestToggleConfig(cfg, !cfg.isActive) },
-                        color = ReelColors.Ink2,
-                        shape = RoundedCornerShape(6.dp),
-                        border = BorderStroke(
-                            1.dp,
-                            when {
-                                isZeroSite -> ReelColors.LiveRed.copy(alpha = 0.7f)
-                                cfg.isActive -> ReelColors.Lamp.copy(alpha = 0.6f)
-                                else -> ReelColors.Line
-                            }
-                        ),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 5.dp)
-                    ) {
-                        Column(Modifier.padding(16.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                // Configuration-First Hero: Empty State OR Saved Source Cards
+                if (state.configs.isEmpty()) {
+                    item(key = "sources_empty") {
+                        Surface(
+                            color = ReelColors.Ink2,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, ReelColors.Line),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(24.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 Text(
-                                    cfg.name,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = ReelColors.Paper,
-                                    modifier = Modifier.weight(1f)
+                                    "还没有导入影视源",
+                                    fontFamily = FontFamily.Serif,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 18.sp,
+                                    color = ReelColors.Paper
                                 )
+                                Text(
+                                    "掌灯为纯壳本地播放器，支持导入标准 JSON / MacCMS 影视源配置，也支持扫码或直接接收好友批量分享。",
+                                    color = ReelColors.Dim,
+                                    fontSize = 13.sp,
+                                    lineHeight = 19.sp
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                    Button(
+                                        onClick = { showAddSheet = true },
+                                        shape = RoundedCornerShape(22.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = ReelColors.Lamp, contentColor = ReelColors.LampInk),
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("添加源地址", fontWeight = FontWeight.Bold) }
+                                    FilledTonalButton(
+                                        onClick = {
+                                            val opts = ScanOptions().apply {
+                                                setCaptureActivity(PortraitCaptureActivity::class.java)
+                                                setPrompt("对准影视源二维码扫描")
+                                                setBeepEnabled(false)
+                                                setOrientationLocked(true)
+                                            }
+                                            qrLauncher.launch(opts)
+                                        },
+                                        shape = RoundedCornerShape(22.dp),
+                                        colors = ButtonDefaults.filledTonalButtonColors(containerColor = ReelColors.Ink3, contentColor = ReelColors.Paper),
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("扫码导入") }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    val enabledCount = state.configs.count { it.isActive }
+                    item(key = "configs_header") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "已导入配置（$enabledCount / ${state.configs.size} 已启用）",
+                                color = ReelColors.Lamp.copy(alpha = 0.9f),
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (enabledCount >= 2) "CMS 优先" else "支持多源同开",
+                                color = ReelColors.Faint,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                    }
+                    items(state.configs, key = { it.id }) { cfg ->
+                        val isZeroSite = cfg.sites.isEmpty() && cfg.lives.isEmpty()
+                        Surface(
+                            onClick = { if (!isZeroSite) viewModel.requestToggleConfig(cfg, !cfg.isActive) },
+                            color = ReelColors.Ink2,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                when {
+                                    isZeroSite -> ReelColors.LiveRed.copy(alpha = 0.65f)
+                                    cfg.isActive -> ReelColors.Lamp.copy(alpha = 0.55f)
+                                    else -> ReelColors.Line
+                                }
+                            ),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                        ) {
+                            Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
                                 Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            cfg.name,
+                                            fontSize = 15.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = ReelColors.Paper,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            cfg.url,
+                                            fontSize = 11.5.sp,
+                                            color = ReelColors.Faint,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(top = 2.dp)
+                                        )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
                                     if (isZeroSite) {
-                                        Text("无效配置", fontSize = 12.sp, color = ReelColors.LiveRed)
+                                        Text("无效", fontSize = 12.sp, color = ReelColors.LiveRed)
                                     } else {
                                         Switch(
                                             checked = cfg.isActive,
@@ -754,196 +863,465 @@ fun SourcesScreen(
                                             )
                                         )
                                     }
-                                    IconButton(
-                                        onClick = {
-                                            pendingShareConfig = cfg
-                                            pendingShareRawJson = null
-                                            uiScope.launch { pendingShareRawJson = viewModel.getRawJson(cfg.id) }
+                                }
+                                HorizontalDivider(color = ReelColors.Line, modifier = Modifier.padding(vertical = 10.dp))
+                                val okCount = cfg.supportedSites().size
+                                val jsCount = cfg.sites.count { it.isJsSpider() }
+                                val skipCount = cfg.unsupportedSiteCount()
+                                val summaryText = when {
+                                    isZeroSite -> "0 个站点 · 无效配置，不可启用"
+                                    jsCount > 0 -> "$okCount 可用 · $jsCount JS暂不支持 · ${cfg.lives.size} 直播"
+                                    skipCount > 0 -> "$okCount 可用 · $skipCount 暂不支持 · ${cfg.lives.size} 直播"
+                                    else -> "$okCount 个可用站点 · ${cfg.lives.size} 个直播源"
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        summaryText,
+                                        fontSize = 12.sp,
+                                        color = when {
+                                            isZeroSite -> ReelColors.LiveRed
+                                            okCount == 0 && skipCount > 0 -> ReelColors.Lamp
+                                            else -> ReelColors.Dim
                                         },
-                                        modifier = Modifier.size(32.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Default.Share,
-                                            contentDescription = "分享源",
-                                            tint = ReelColors.Lamp,
-                                            modifier = Modifier.size(17.dp)
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = { pendingDelete = cfg },
-                                        modifier = Modifier.size(32.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Default.DeleteOutline,
-                                            contentDescription = "删除配置",
-                                            tint = ReelColors.Faint,
-                                            modifier = Modifier.size(18.dp)
-                                        )
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        IconButton(
+                                            onClick = {
+                                                pendingShareConfig = cfg
+                                                pendingShareRawJson = null
+                                                uiScope.launch { pendingShareRawJson = viewModel.getRawJson(cfg.id) }
+                                            },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(Icons.Default.Share, contentDescription = "分享源", tint = ReelColors.Lamp, modifier = Modifier.size(17.dp))
+                                        }
+                                        IconButton(
+                                            onClick = { pendingDelete = cfg },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(Icons.Default.DeleteOutline, contentDescription = "删除配置", tint = ReelColors.Faint, modifier = Modifier.size(18.dp))
+                                        }
                                     }
                                 }
                             }
-                            Text(
-                                cfg.url,
-                                fontSize = 12.sp,
-                                color = ReelColors.Faint,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(top = 4.dp)
-                            )
-                            val okCount = cfg.supportedSites().size
-                            val jsCount = cfg.sites.count { it.isJsSpider() }
-                            val skipCount = cfg.unsupportedSiteCount()
-                            val summaryText = when {
-                                isZeroSite -> "0 个站点 · 非有效 JSON 或 CMS 接口，不可启用"
-                                jsCount > 0 -> "$okCount 个可用 · $jsCount 个 JS 暂不支持 · ${cfg.lives.size} 个直播源"
-                                skipCount > 0 -> "$okCount 个可用 · $skipCount 个暂不支持 · ${cfg.lives.size} 个直播源"
-                                else -> "$okCount 个可用站点  ·  ${cfg.lives.size} 个直播源"
+                        }
+                    }
+
+                    // Collapsible Site Health Details (Collapsed by default so screen stays calm & scannable)
+                    val activeSites = state.configs.filter { it.isActive }.flatMap { it.sites }.distinctBy { it.key }
+                    if (activeSites.isNotEmpty()) {
+                        val cooldownCount = activeSites.count { it.key in state.cooldownSites }
+                        val normalCount = activeSites.count { it.isSupportedInM2() && it.key !in state.cooldownSites }
+                        item(key = "sites_collapse_card") {
+                            Surface(
+                                color = ReelColors.Ink2,
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(1.dp, ReelColors.Line),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                            ) {
+                                Column {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { sitesExpanded = !sitesExpanded }
+                                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text("站点健康明细", fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = ReelColors.Paper)
+                                            Text("共 ${activeSites.size} 个站点 · 正常 $normalCount · 冷却 $cooldownCount", fontSize = 12.sp, color = ReelColors.Dim)
+                                        }
+                                        Icon(
+                                            if (sitesExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                            contentDescription = if (sitesExpanded) "收起" else "展开",
+                                            tint = ReelColors.Lamp
+                                        )
+                                    }
+                                    AnimatedVisibility(visible = sitesExpanded) {
+                                        val siteFilters = listOf("全部", "正常", "冷却中", "异常")
+                                        val isErrorCategory: (SiteScanCategory?) -> Boolean = { cat ->
+                                            cat != null && cat != SiteScanCategory.OK && cat != SiteScanCategory.JS_UNSUPPORTED && cat != SiteScanCategory.UNSUPPORTED_TYPE
+                                        }
+                                        val filteredSites = when (siteFilter) {
+                                            "正常" -> activeSites.filter { it.key !in state.cooldownSites && !isErrorCategory(state.scanProgress.results[it.key]?.category) && it.isSupportedInM2() }
+                                            "冷却中" -> activeSites.filter { it.key in state.cooldownSites }
+                                            "异常" -> activeSites.filter { isErrorCategory(state.scanProgress.results[it.key]?.category) || !it.isSupportedInM2() }
+                                            else -> activeSites
+                                        }
+                                        Column(modifier = Modifier.padding(bottom = 8.dp)) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                siteFilters.forEach { f ->
+                                                    val selected = f == siteFilter
+                                                    FilterChip(
+                                                        selected = selected,
+                                                        onClick = { siteFilter = f },
+                                                        label = { Text(f, fontSize = 11.5.sp) },
+                                                        colors = FilterChipDefaults.filterChipColors(
+                                                            selectedContainerColor = ReelColors.Lamp.copy(alpha = 0.18f),
+                                                            selectedLabelColor = ReelColors.Lamp,
+                                                            containerColor = ReelColors.Ink3,
+                                                            labelColor = ReelColors.Dim
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                            filteredSites.forEachIndexed { idx, site ->
+                                                val scanRes = state.scanProgress.results[site.key]
+                                                val isCooldown = site.key in state.cooldownSites
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                ) {
+                                                    Text(
+                                                        site.name,
+                                                        fontSize = 13.5.sp,
+                                                        color = if (site.isSupportedInM2() && !isCooldown) ReelColors.Paper else ReelColors.Faint,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    Text(
+                                                        text = if (isCooldown) "异常 · 已冷却" else site.supportStatusLabel(),
+                                                        fontSize = 11.sp,
+                                                        color = if (isCooldown) ReelColors.LiveRed else if (site.isSupportedInM2()) ReelColors.Dim else ReelColors.Lamp
+                                                    )
+                                                    if (scanRes != null) {
+                                                        Text(
+                                                            text = if (scanRes.category == SiteScanCategory.OK) scanRes.latencyMs?.let { "${it}ms" } ?: "正常" else scanRes.category.label,
+                                                            fontSize = 11.5.sp,
+                                                            color = when (scanRes.category) {
+                                                                SiteScanCategory.OK -> if ((scanRes.latencyMs ?: 0) < 1200) ReelColors.FastGreen else ReelColors.Dim
+                                                                SiteScanCategory.JS_UNSUPPORTED, SiteScanCategory.LOCAL_PROXY -> ReelColors.Lamp
+                                                                else -> ReelColors.LiveRed
+                                                            }
+                                                        )
+                                                    }
+                                                }
+                                                if (idx < filteredSites.lastIndex) {
+                                                    HorizontalDivider(color = ReelColors.Line, modifier = Modifier.padding(horizontal = 16.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                            Text(
-                                summaryText,
-                                fontSize = 12.sp,
-                                color = when {
-                                    isZeroSite -> ReelColors.LiveRed
-                                    okCount == 0 && skipCount > 0 -> ReelColors.Lamp
-                                    else -> ReelColors.Dim
-                                },
-                                modifier = Modifier.padding(top = 8.dp)
-                            )
                         }
                     }
                 }
 
-                // Active sites list across all enabled configs with scan result & cooldown status
-                val activeSites = state.configs
-                    .filter { it.isActive }
-                    .flatMap { it.sites }
-                    .distinctBy { it.key }
-                if (activeSites.isNotEmpty()) {
-                    val siteFilters = listOf("全部", "正常", "冷却中", "异常")
-                    val isErrorCategory: (SiteScanCategory?) -> Boolean = { cat ->
-                        cat != null && cat != SiteScanCategory.OK && cat != SiteScanCategory.JS_UNSUPPORTED && cat != SiteScanCategory.UNSUPPORTED_TYPE
-                    }
-                    val filteredSites = when (siteFilter) {
-                        "正常" -> activeSites.filter { it.key !in state.cooldownSites && !isErrorCategory(state.scanProgress.results[it.key]?.category) && it.isSupportedInM2() }
-                        "冷却中" -> activeSites.filter { it.key in state.cooldownSites }
-                        "异常" -> activeSites.filter { isErrorCategory(state.scanProgress.results[it.key]?.category) || !it.isSupportedInM2() }
-                        else -> activeSites
-                    }
-                    item {
-                        Spacer(Modifier.height(22.dp))
-                        SectionHeader("当前站点", "${filteredSites.size} / ${activeSites.size} 个")
-                        Spacer(Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier.padding(horizontal = 20.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                if (BuildConfig.DEBUG && state.configs.isNotEmpty()) {
+                    item(key = "debug_spike") {
+                        TextButton(
+                            onClick = { viewModel.runType3Spike() },
+                            enabled = !state.busy && !state.scanProgress.running,
+                            modifier = Modifier.padding(horizontal = 16.dp)
                         ) {
-                            siteFilters.forEach { f ->
-                                val selected = f == siteFilter
-                                Surface(
-                                    onClick = { siteFilter = f },
-                                    color = if (selected) ReelColors.Lamp.copy(alpha = 0.16f) else ReelColors.Ink2,
-                                    shape = RoundedCornerShape(14.dp),
-                                    border = BorderStroke(1.dp, if (selected) ReelColors.Lamp else ReelColors.Line)
-                                ) {
-                                    Text(f, color = if (selected) ReelColors.Lamp else ReelColors.Dim, fontSize = 11.5.sp, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
-                                }
-                            }
+                            Text(if (state.busy) "正在执行尖峰自检…" else "Type3 尖峰自检 (Debug)", color = ReelColors.Dim, fontSize = 12.sp)
                         }
-                        Spacer(Modifier.height(6.dp))
-                    }
-                    items(filteredSites, key = { it.key }) { site ->
-                        val scanRes = state.scanProgress.results[site.key]
-                        val isCooldown = site.key in state.cooldownSites
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text(
-                                site.name,
-                                fontSize = 14.sp,
-                                color = if (site.isSupportedInM2() && !isCooldown) ReelColors.Paper else ReelColors.Faint,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = when {
-                                    isCooldown -> "异常 · 已冷却"
-                                    else -> site.supportStatusLabel()
-                                },
-                                fontSize = 11.sp,
-                                color = when {
-                                    isCooldown -> ReelColors.LiveRed
-                                    site.isSupportedInM2() -> ReelColors.Dim
-                                    else -> ReelColors.Lamp
-                                }
-                            )
-                            if (scanRes != null) {
-                                Text(
-                                    text = when (scanRes.category) {
-                                        SiteScanCategory.OK -> scanRes.latencyMs?.let { "${it}ms" } ?: "正常"
-                                        else -> scanRes.category.label
-                                    },
-                                    fontSize = 11.5.sp,
-                                    color = when (scanRes.category) {
-                                        SiteScanCategory.OK -> if ((scanRes.latencyMs ?: 0) < 1200) ReelColors.FastGreen else ReelColors.Dim
-                                        SiteScanCategory.JS_UNSUPPORTED, SiteScanCategory.LOCAL_PROXY -> ReelColors.Lamp
-                                        else -> ReelColors.LiveRed
-                                    }
-                                )
-                            }
-                        }
-                        HorizontalDivider(color = ReelColors.Line, modifier = Modifier.padding(horizontal = 20.dp))
                     }
                 }
-            }
             } else {
-            // TMDB Mirror / API Key Settings
-            item {
-                Spacer(Modifier.height(14.dp))
-                SectionHeader("TMDB 元数据与镜像", "用于高清剧照与每日推荐")
-                Spacer(Modifier.height(10.dp))
-                if (state.tmdbLoaded) {
-                    Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedTextField(
-                            value = tmdbKey,
-                            onValueChange = { tmdbKey = it },
-                            label = { Text("TMDB API Key 或 Read Access Token") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = tmdbBase,
-                            onValueChange = { tmdbBase = it },
-                            label = { Text("API 镜像地址") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = tmdbImg,
-                            onValueChange = { tmdbImg = it },
-                            label = { Text("图片镜像地址") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(
-                                onClick = { viewModel.saveTmdb(tmdbBase, tmdbImg, tmdbKey) },
-                                shape = RoundedCornerShape(21.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = ReelColors.Lamp, contentColor = ReelColors.LampInk)
-                            ) { Text("保存 TMDB 设置", fontWeight = FontWeight.Bold) }
-                            OutlinedButton(
-                                onClick = { viewModel.testTmdb(tmdbBase, tmdbKey) },
-                                enabled = !state.busy,
-                                shape = RoundedCornerShape(21.dp)
-                            ) { Text("测试连接", color = ReelColors.Paper) }
+                // TMDB Mirror / API Key Settings
+                item(key = "tmdb_card") {
+                    Surface(
+                        color = ReelColors.Ink2,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, ReelColors.Line),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                    ) {
+                        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("TMDB 元数据与镜像", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = 17.sp, color = ReelColors.Paper)
+                            Text("用于高清剧照与每日推荐，不填亦可正常使用。", fontSize = 12.5.sp, color = ReelColors.Dim)
+                            if (state.tmdbLoaded) {
+                                OutlinedTextField(
+                                    value = tmdbKey,
+                                    onValueChange = { tmdbKey = it },
+                                    label = { Text("TMDB API Key 或 Read Access Token") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = tmdbBase,
+                                    onValueChange = { tmdbBase = it },
+                                    label = { Text("API 镜像地址") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = tmdbImg,
+                                    onValueChange = { tmdbImg = it },
+                                    label = { Text("图片镜像地址") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                    Button(
+                                        onClick = { viewModel.saveTmdb(tmdbBase, tmdbImg, tmdbKey) },
+                                        shape = RoundedCornerShape(22.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = ReelColors.Lamp, contentColor = ReelColors.LampInk),
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("保存设置", fontWeight = FontWeight.Bold) }
+                                    FilledTonalButton(
+                                        onClick = { viewModel.testTmdb(tmdbBase, tmdbKey) },
+                                        enabled = !state.busy,
+                                        shape = RoundedCornerShape(22.dp),
+                                        colors = ButtonDefaults.filledTonalButtonColors(containerColor = ReelColors.Ink3, contentColor = ReelColors.Paper),
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("测试连接") }
+                                }
+                            }
                         }
                     }
                 }
-            }
             }
         }
+    }
+
+    // M3 Bottom Sheet: Add Source (keeps main page uncluttered)
+    if (showAddSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showAddSheet = false },
+            containerColor = ReelColors.Ink2,
+            contentColor = ReelColors.Paper
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("添加影视源", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, fontSize = 19.sp, color = ReelColors.Paper)
+                OutlinedTextField(
+                    value = nameInput,
+                    onValueChange = { nameInput = it },
+                    label = { Text("源名称（可选）") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = urlInput,
+                    onValueChange = { urlInput = it },
+                    label = { Text("源地址") },
+                    placeholder = { Text("https://…/config.json", color = ReelColors.Faint) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    onClick = { viewModel.requestImportUrl(urlInput, nameInput) },
+                    enabled = !state.busy && urlInput.isNotBlank(),
+                    shape = RoundedCornerShape(22.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = ReelColors.Lamp, contentColor = ReelColors.LampInk),
+                    modifier = Modifier.fillMaxWidth().height(46.dp)
+                ) { Text("导入配置", fontWeight = FontWeight.Bold) }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    FilledTonalButton(
+                        onClick = {
+                            val opts = ScanOptions().apply {
+                                setCaptureActivity(PortraitCaptureActivity::class.java)
+                                setPrompt("对准影视源或合集二维码扫描")
+                                setBeepEnabled(false)
+                                setOrientationLocked(true)
+                            }
+                            qrLauncher.launch(opts)
+                        },
+                        enabled = !state.busy,
+                        shape = RoundedCornerShape(22.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(containerColor = ReelColors.Ink3, contentColor = ReelColors.Paper),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("扫码导入")
+                    }
+                    FilledTonalButton(
+                        onClick = { fileLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                        enabled = !state.busy,
+                        shape = RoundedCornerShape(22.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(containerColor = ReelColors.Ink3, contentColor = ReelColors.Paper),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("本地 JSON")
+                    }
+                }
+                Text(
+                    "支持标准 CMS（Type 0/1）与 Type 3 Jar 爬虫源，Jar 加载前自动校验 MD5。",
+                    fontSize = 11.5.sp,
+                    color = ReelColors.Faint
+                )
+                Spacer(Modifier.height(6.dp))
+            }
+        }
+    }
+
+    // M3 Bottom Sheet: Batch Share ALL Sources (Feature #4)
+    if (showBatchShareSheet) {
+        val httpPayloads = remember(state.configs) {
+            state.configs.filter {
+                it.url.startsWith("http://", true) || it.url.startsWith("https://", true)
+            }.map { SharedSourcePayload(it.name, it.url) }
+        }
+        val batchQrBmp = remember(httpPayloads) {
+            SourceShareHelper.generateBundleQrBitmap(httpPayloads, 460)
+        }
+        var bundleEntries by remember { mutableStateOf<List<SharedSourceBundleEntry>?>(null) }
+        LaunchedEffect(state.configs) {
+            bundleEntries = viewModel.buildAllBundleEntries()
+        }
+        ModalBottomSheet(
+            onDismissRequest = { showBatchShareSheet = false },
+            containerColor = ReelColors.Ink2,
+            contentColor = ReelColors.Paper
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "批量分享全部源（共 ${state.configs.size} 个）",
+                    fontFamily = FontFamily.Serif,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    color = ReelColors.Paper
+                )
+                if (httpPayloads.isNotEmpty()) {
+                    if (batchQrBmp != null) {
+                        Text("好友用掌灯扫描这一个二维码，即可一次性勾选导入全部 ${httpPayloads.size} 个线上源。", fontSize = 12.5.sp, color = ReelColors.Dim)
+                        Box(
+                            modifier = Modifier
+                                .size(184.dp)
+                                .align(Alignment.CenterHorizontally)
+                                .background(androidx.compose.ui.graphics.Color.White, RoundedCornerShape(12.dp))
+                                .padding(8.dp)
+                        ) {
+                            Image(
+                                bitmap = batchQrBmp.asImageBitmap(),
+                                contentDescription = "批量分享二维码",
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    } else {
+                        Text("线上源数量较多超出单码容量，请直接发送下方口令或 .json 合集文件。", fontSize = 12.5.sp, color = ReelColors.Dim)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                val msg = SourceShareHelper.shareBundleText(context, httpPayloads, ShareChannel.WECHAT_FRIEND)
+                                showBatchShareSheet = false
+                                uiScope.launch { snackbar.showSnackbar(msg) }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = ReelColors.Lamp, contentColor = ReelColors.LampInk),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("微信口令", fontWeight = FontWeight.Bold, fontSize = 13.sp) }
+                        FilledTonalButton(
+                            onClick = {
+                                val msg = SourceShareHelper.shareBundleText(context, httpPayloads, ShareChannel.QQ_FRIEND)
+                                showBatchShareSheet = false
+                                uiScope.launch { snackbar.showSnackbar(msg) }
+                            },
+                            colors = ButtonDefaults.filledTonalButtonColors(containerColor = ReelColors.Ink3, contentColor = ReelColors.Paper),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("QQ 口令", fontSize = 13.sp) }
+                        OutlinedButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(SourceShareHelper.buildBundleShareText(httpPayloads)))
+                                showBatchShareSheet = false
+                                uiScope.launch { snackbar.showSnackbar("已复制 ${httpPayloads.size} 个源的批量导入口令") }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("复制口令", color = ReelColors.Lamp, fontSize = 13.sp) }
+                    }
+                }
+                if (!bundleEntries.isNullOrEmpty()) {
+                    HorizontalDivider(color = ReelColors.Line)
+                    Text("打包全部（含本地 JSON 源）发送 .json 合集文件：", fontSize = 12.sp, color = ReelColors.Dim)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                val msg = SourceShareHelper.shareBundleJsonFile(context, bundleEntries!!, ShareChannel.WECHAT_FRIEND)
+                                showBatchShareSheet = false
+                                uiScope.launch { snackbar.showSnackbar(msg) }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("微信发 .json 合集", color = ReelColors.Paper, fontSize = 12.sp) }
+                        OutlinedButton(
+                            onClick = {
+                                val msg = SourceShareHelper.shareBundleJsonFile(context, bundleEntries!!, ShareChannel.SYSTEM_MORE)
+                                showBatchShareSheet = false
+                                uiScope.launch { snackbar.showSnackbar(msg) }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("更多发送 .json", color = ReelColors.Lamp, fontSize = 12.sp) }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+    }
+
+    // Batch import confirmation dialog (from QR scan or local .json bundle)
+    pendingBundleConfirm?.let { entries ->
+        var selectedIndices by remember(entries) { mutableStateOf(entries.indices.toSet()) }
+        AlertDialog(
+            onDismissRequest = { pendingBundleConfirm = null },
+            containerColor = ReelColors.Ink2,
+            title = { Text("批量导入 ${entries.size} 个影视源", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold, color = ReelColors.Paper) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("勾选需要导入的源：", color = ReelColors.Dim, fontSize = 12.sp)
+                    LazyColumn(modifier = Modifier.heightIn(max = 260.dp)) {
+                        items(entries.indices.toList()) { idx ->
+                            val item = entries[idx]
+                            val checked = idx in selectedIndices
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = { on ->
+                                        selectedIndices = if (on) selectedIndices + idx else selectedIndices - idx
+                                    },
+                                    colors = CheckboxDefaults.colors(checkedColor = ReelColors.Lamp, checkmarkColor = ReelColors.LampInk)
+                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(item.name, color = ReelColors.Paper, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(if (item.rawJson.isNotBlank()) "本地 JSON 配置" else item.url, color = ReelColors.Dim, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = selectedIndices.isNotEmpty(),
+                    onClick = {
+                        val picked = entries.filterIndexed { i, _ -> i in selectedIndices }
+                        pendingBundleConfirm = null
+                        viewModel.importSourceBundle(picked)
+                    }
+                ) { Text("一键导入 ${selectedIndices.size} 个", color = ReelColors.Lamp, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingBundleConfirm = null }) { Text("取消", color = ReelColors.Dim) }
+            }
+        )
     }
 
     // First-load Jar security confirmation dialog (Red Line #3 & Task 9)

@@ -683,6 +683,9 @@ class MediaRepository @Inject constructor(
         healthCheckScheduler.clearSiteLivenessCache()
         homeAggregator.resetRotation()
         mediaMemoryCache.clear()
+        resolvedUrlCache.clear()
+        prewarmedMediaIds.clear()
+        prewarmedHosts.clear()
     }
 
     suspend fun deleteConfig(configId: String): SourceConfig? {
@@ -721,9 +724,18 @@ class MediaRepository @Inject constructor(
                 prefs.clearActiveSiteKey()
             }
         } else {
+            sourceAggregator.configureDefaultJar("", "", "")
             prefs.clearActiveSiteKey()
         }
         return fallback
+    }
+
+    suspend fun hasAnyEnabledSource(): Boolean = getEnabledConfigs().isNotEmpty()
+
+    suspend fun isSiteKeyEnabled(siteKey: String): Boolean {
+        val cfg = getActiveConfig() ?: return false
+        if (siteKey.isBlank()) return cfg.sites.isNotEmpty()
+        return cfg.sites.any { it.key == siteKey }
     }
 
     fun observeActiveSiteKey(): Flow<String?> = prefs.activeSiteKey
@@ -1972,8 +1984,9 @@ class MediaRepository @Inject constructor(
 
     suspend fun getCachedPlayableRoutes(mediaId: String): List<PlayRoute> {
         val activeSiteKeys = getActiveConfig()?.sites?.map { it.key }?.toSet().orEmpty()
+        if (activeSiteKeys.isEmpty()) return emptyList()
         fun isPlayableDirect(r: PlayRoute): Boolean =
-            (activeSiteKeys.isEmpty() || r.siteKey in activeSiteKeys) &&
+            r.siteKey in activeSiteKeys &&
                 r.episodes.isNotEmpty() &&
                 !com.reel.core.source.adapter.CloudDriveClassifier.isCloudRoute(r) &&
                 r.routeType == RouteType.DIRECT
@@ -1999,15 +2012,22 @@ class MediaRepository @Inject constructor(
 
     suspend fun resolvePlayUrl(siteKey: String, flag: String, rawUrl: String): com.reel.core.source.adapter.ResolvedPlayUrl {
         val cacheKey = "$siteKey|$flag|$rawUrl"
+        val cfg = getActiveConfig() ?: run {
+            resolvedUrlCache.remove(cacheKey)
+            return com.reel.core.source.adapter.ResolvedPlayUrl(url = "")
+        }
+        val site = cfg.sites.firstOrNull { it.key == siteKey }
+        if (siteKey.isNotBlank() && site == null) {
+            resolvedUrlCache.remove(cacheKey)
+            return com.reel.core.source.adapter.ResolvedPlayUrl(url = "")
+        }
         val now = System.currentTimeMillis()
         resolvedUrlCache[cacheKey]?.let { hit ->
             if (now - hit.cachedAtMs < 8 * 60_000L && hit.value.url.startsWith("http", ignoreCase = true)) {
                 return hit.value
             }
         }
-        val cfg = getActiveConfig()
-        val site = cfg?.sites?.firstOrNull { it.key == siteKey }
-        val result = sourceAggregator.resolvePlayUrl(site, flag, rawUrl, cfg?.parses.orEmpty())
+        val result = sourceAggregator.resolvePlayUrl(site, flag, rawUrl, cfg.parses)
         if (!result.needParse && result.url.startsWith("http", ignoreCase = true)) {
             resolvedUrlCache[cacheKey] = CachedResolvedUrl(result, now)
         }
@@ -2043,6 +2063,7 @@ class MediaRepository @Inject constructor(
                 runCatching {
                     val hist = historyDao.getByMediaId(mediaId)
                     if (hist != null && hist.siteKey.isNotBlank() && hist.rawPlayUrl.isNotBlank()) {
+                        if (!isSiteKeyEnabled(hist.siteKey)) return@runCatching
                         resolvePlayUrl(hist.siteKey, hist.routeFlag, hist.rawPlayUrl)
                         return@runCatching
                     }

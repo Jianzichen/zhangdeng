@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -201,17 +202,15 @@ fun FamilySyncStageHero(
             .padding(horizontal = 16.dp, vertical = 14.dp)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            // Link diagram
+            // Dedicated icon + golden photon beam row (labels live in a separate row below so nothing ever clips)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(62.dp),
+                    .height(56.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Local device medallion
-                SyncEndpointNode(
+                SyncEndpointMedallion(
                     icon = selfIcon,
-                    label = "本机",
                     highlighted = isActive || isSuccess,
                     isSuccess = isSuccess,
                     rippleActive = isActive && state.syncPhase == SyncPhase.SYNCING,
@@ -222,7 +221,7 @@ fun FamilySyncStageHero(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(58.dp),
+                        .height(56.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
@@ -376,15 +375,43 @@ fun FamilySyncStageHero(
                     }
                 }
 
-                // Remote household device medallion
-                SyncEndpointNode(
+                SyncEndpointMedallion(
                     icon = remoteIcon,
-                    label = if (peerCount > 0) "家庭 $peerCount 台" else "待上线",
                     highlighted = isActive || isSuccess || peerCount > 0,
                     isSuccess = isSuccess,
                     rippleActive = isActive && (state.syncPhase == SyncPhase.RECEIVING || !state.syncOverwriteMode),
                     rippleT = (rippleProgress + 0.5f) % 1f
                 )
+            }
+
+            // Unclipped endpoint labels on their own dedicated row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(modifier = Modifier.width(64.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "本机",
+                        color = if (isActive || isSuccess) ReelColors.Paper else ReelColors.Dim,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Box(modifier = Modifier.width(76.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = if (peerCount > 0) "家庭 $peerCount 台" else "待上线",
+                        color = if (isActive || isSuccess || peerCount > 0) ReelColors.Paper else ReelColors.Dim,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             // Headline + subtle summary pills
@@ -429,66 +456,58 @@ fun FamilySyncStageHero(
 }
 
 @Composable
-private fun SyncEndpointNode(
+private fun SyncEndpointMedallion(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
     highlighted: Boolean,
     isSuccess: Boolean,
     rippleActive: Boolean,
     rippleT: Float
 ) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(3.dp)
+    Box(
+        modifier = Modifier
+            .size(56.dp)
+            .clip(CircleShape),
+        contentAlignment = Alignment.Center
     ) {
-        Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-            if (rippleActive) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val c = Offset(size.width / 2f, size.height / 2f)
-                    listOf(rippleT, (rippleT + 0.5f) % 1f).forEach { t ->
-                        val r = 16.dp.toPx() + t * 14.dp.toPx()
-                        drawCircle(
-                            color = ReelColors.Lamp.copy(alpha = (1f - t) * 0.48f),
-                            radius = r,
-                            center = c,
-                            style = Stroke(width = 1.6.dp.toPx())
-                        )
-                    }
+        if (rippleActive) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val c = Offset(size.width / 2f, size.height / 2f)
+                listOf(rippleT, (rippleT + 0.5f) % 1f).forEach { t ->
+                    val r = 18.dp.toPx() + t * 9.dp.toPx()
+                    drawCircle(
+                        color = ReelColors.Lamp.copy(alpha = (1f - t) * 0.46f),
+                        radius = r,
+                        center = c,
+                        style = Stroke(width = 1.6.dp.toPx())
+                    )
                 }
             }
-            val bg = when {
-                isSuccess -> ReelColors.FastGreen.copy(alpha = 0.18f)
-                highlighted -> ReelColors.Lamp.copy(alpha = 0.16f)
-                else -> ReelColors.Ink3
-            }
-            val border = when {
-                isSuccess -> ReelColors.FastGreen.copy(alpha = 0.65f)
-                highlighted -> ReelColors.Lamp.copy(alpha = 0.55f)
-                else -> ReelColors.Line
-            }
-            val tint = when {
-                isSuccess -> ReelColors.FastGreen
-                highlighted -> ReelColors.Lamp
-                else -> ReelColors.Dim
-            }
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(bg)
-                    .border(1.2.dp, border, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(19.dp))
-            }
         }
-        Text(
-            text = label,
-            color = if (highlighted) ReelColors.Paper else ReelColors.Dim,
-            fontSize = 10.5.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1
-        )
+        val bg = when {
+            isSuccess -> ReelColors.FastGreen.copy(alpha = 0.18f)
+            highlighted -> ReelColors.Lamp.copy(alpha = 0.16f)
+            else -> ReelColors.Ink3
+        }
+        val border = when {
+            isSuccess -> ReelColors.FastGreen.copy(alpha = 0.65f)
+            highlighted -> ReelColors.Lamp.copy(alpha = 0.55f)
+            else -> ReelColors.Line
+        }
+        val tint = when {
+            isSuccess -> ReelColors.FastGreen
+            highlighted -> ReelColors.Lamp
+            else -> ReelColors.Dim
+        }
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(bg)
+                .border(1.2.dp, border, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+        }
     }
 }
 

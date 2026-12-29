@@ -325,4 +325,17 @@ class SyncMergeEngineTest {
         assertTrue(overwriteRes.upserts.all { it.updatedAt >= 5000L })
         assertTrue(overwriteRes.deletes.isEmpty())
     }
+
+    @Test
+    fun syncSnapshot_silentFlagRoundTripAndDefaultFalse() {
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        val silentSnap = LamplitSyncSnapshot(deviceId = "d1", deviceName = "Pad", silent = true)
+        val decodedSilent = json.decodeFromString(LamplitSyncSnapshot.serializer(), json.encodeToString(LamplitSyncSnapshot.serializer(), silentSnap))
+        assertEquals(true, decodedSilent.silent)
+
+        // Legacy payload without "silent" field defaults to false
+        val legacyJson = """{"schemaVersion":2,"deviceId":"d1","deviceName":"Phone"}"""
+        val decodedLegacy = json.decodeFromString(LamplitSyncSnapshot.serializer(), legacyJson)
+        assertEquals(false, decodedLegacy.silent)
+    }
 }

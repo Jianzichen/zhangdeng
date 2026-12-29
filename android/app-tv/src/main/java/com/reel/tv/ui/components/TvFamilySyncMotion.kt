@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -167,27 +168,27 @@ fun TvFamilySyncVisualCard(
             .padding(horizontal = 24.dp, vertical = 20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(74.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            TvSyncEndpointNode(
-                icon = Icons.Outlined.Tv,
-                label = "本机电视",
-                highlighted = true,
-                isSuccess = isSuccess,
-                rippleActive = isActive && !useLiteTvAnim && syncState.syncPhase == SyncPhase.SYNCING,
-                rippleT = rippleT
-            )
-
-            Box(
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .height(70.dp),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .height(68.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                TvSyncEndpointMedallion(
+                    icon = Icons.Outlined.Tv,
+                    highlighted = true,
+                    isSuccess = isSuccess,
+                    rippleActive = isActive && !useLiteTvAnim && syncState.syncPhase == SyncPhase.SYNCING,
+                    rippleT = rippleT
+                )
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(68.dp),
+                    contentAlignment = Alignment.Center
+                ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val y = size.height / 2f
                     val startX = 14.dp.toPx()
@@ -314,14 +315,45 @@ fun TvFamilySyncVisualCard(
                 }
             }
 
-            TvSyncEndpointNode(
-                icon = Icons.Outlined.Devices,
-                label = if (onlinePeers.isNotEmpty()) "在线 ${onlinePeers.size} 台" else "待上线",
-                highlighted = isActive || isSuccess || onlinePeers.isNotEmpty(),
-                isSuccess = isSuccess,
-                rippleActive = isActive && !useLiteTvAnim && (syncState.syncPhase == SyncPhase.RECEIVING || !syncState.syncOverwriteMode),
-                rippleT = (rippleT + 0.5f) % 1f
-            )
+                TvSyncEndpointMedallion(
+                    icon = Icons.Outlined.Devices,
+                    highlighted = isActive || isSuccess || onlinePeers.isNotEmpty(),
+                    isSuccess = isSuccess,
+                    rippleActive = isActive && !useLiteTvAnim && (syncState.syncPhase == SyncPhase.RECEIVING || !syncState.syncOverwriteMode),
+                    rippleT = (rippleT + 0.5f) % 1f
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(modifier = Modifier.width(88.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "本机电视",
+                        color = ReelColors.Paper,
+                        fontFamily = TvFontFamily,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Box(modifier = Modifier.width(96.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = if (onlinePeers.isNotEmpty()) "在线 ${onlinePeers.size} 台" else "待上线",
+                        color = if (isActive || isSuccess || onlinePeers.isNotEmpty()) ReelColors.Paper else ReelColors.Dim,
+                        fontFamily = TvFontFamily,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
 
         Text(
@@ -402,73 +434,58 @@ fun TvFamilySyncVisualCard(
 }
 
 @Composable
-private fun TvSyncEndpointNode(
+private fun TvSyncEndpointMedallion(
     icon: ImageVector,
-    label: String,
     highlighted: Boolean,
     isSuccess: Boolean,
     rippleActive: Boolean,
     rippleT: Float
 ) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+    Box(
+        modifier = Modifier
+            .size(68.dp)
+            .clip(CircleShape),
+        contentAlignment = Alignment.Center
     ) {
-        Box(modifier = Modifier.size(56.dp), contentAlignment = Alignment.Center) {
-            if (rippleActive) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val c = Offset(size.width / 2f, size.height / 2f)
-                    listOf(rippleT, (rippleT + 0.5f) % 1f).forEach { t ->
-                        drawCircle(
-                            color = ReelColors.Lamp.copy(alpha = (1f - t) * 0.45f),
-                            radius = 20.dp.toPx() + t * 18.dp.toPx(),
-                            center = c,
-                            style = Stroke(width = 2.dp.toPx())
-                        )
-                    }
+        if (rippleActive) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val c = Offset(size.width / 2f, size.height / 2f)
+                listOf(rippleT, (rippleT + 0.5f) % 1f).forEach { t ->
+                    val r = 22.dp.toPx() + t * 11.dp.toPx()
+                    drawCircle(
+                        color = ReelColors.Lamp.copy(alpha = (1f - t) * 0.50f),
+                        radius = r,
+                        center = c,
+                        style = Stroke(width = 2.dp.toPx())
+                    )
                 }
             }
-            Box(
-                modifier = Modifier
-                    .size(46.dp)
-                    .clip(CircleShape)
-                    .background(
-                        when {
-                            isSuccess -> ReelColors.FastGreen.copy(alpha = 0.20f)
-                            highlighted -> ReelColors.Lamp.copy(alpha = 0.18f)
-                            else -> ReelColors.Ink3
-                        }
-                    )
-                    .border(
-                        1.5.dp,
-                        when {
-                            isSuccess -> ReelColors.FastGreen.copy(alpha = 0.72f)
-                            highlighted -> ReelColors.Lamp.copy(alpha = 0.62f)
-                            else -> ReelColors.Line
-                        },
-                        CircleShape
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    icon,
-                    contentDescription = null,
-                    tint = when {
-                        isSuccess -> ReelColors.FastGreen
-                        highlighted -> ReelColors.Lamp
-                        else -> ReelColors.Dim
-                    },
-                    modifier = Modifier.size(24.dp)
-                )
-            }
         }
-        Text(
-            text = label,
-            color = if (highlighted) ReelColors.Paper else ReelColors.Dim,
-            fontFamily = TvFontFamily,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Medium
-        )
+        val bg = when {
+            isSuccess -> ReelColors.FastGreen.copy(alpha = 0.20f)
+            highlighted -> ReelColors.Lamp.copy(alpha = 0.16f)
+            else -> ReelColors.Ink3
+        }
+        val border = when {
+            isSuccess -> ReelColors.FastGreen.copy(alpha = 0.72f)
+            highlighted -> ReelColors.Lamp.copy(alpha = 0.60f)
+            else -> ReelColors.Line
+        }
+        val tint = when {
+            isSuccess -> ReelColors.FastGreen
+            highlighted -> ReelColors.Lamp
+            else -> ReelColors.Dim
+        }
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(bg)
+                .border(1.5.dp, border, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(25.dp))
+        }
     }
 }
 

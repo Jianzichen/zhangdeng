@@ -256,6 +256,7 @@ class SettingsViewModel @Inject constructor(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     onBack: () -> Unit,
@@ -284,154 +285,151 @@ fun SettingsScreen(
 
     Scaffold(
         containerColor = ReelColors.Ink,
-        snackbarHost = { SnackbarHost(snackbar) }
+        snackbarHost = { SnackbarHost(snackbar) },
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = "设置",
+                        fontFamily = FontFamily.Serif,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 21.sp,
+                        color = ReelColors.Paper
+                    )
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = ReelColors.Paper)
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = ReelColors.Ink)
+            )
+        }
     ) { padding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(ReelColors.Ink)
-                .padding(padding)
+                .padding(padding),
+            contentAlignment = Alignment.TopCenter
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = ReelColors.Paper)
-                }
-                Text(
-                    text = "设置",
-                    fontFamily = FontFamily.Serif,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 21.sp,
-                    color = ReelColors.Paper
-                )
-            }
-
             LazyColumn(
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
                 modifier = Modifier
-                    .weight(1f)
+                    .fillMaxHeight()
+                    .fillMaxWidth()
                     .widthIn(max = 720.dp)
-                    .align(Alignment.CenterHorizontally)
             ) {
-                item {
-                    SettingsRowCard(
-                        icon = Icons.Default.Tune,
-                        title = "影视源设置",
-                        detail = state.activeConfigName,
-                        onClick = { onOpenSources(0) },
-                        modifier = Modifier.lamplitStaggeredEntrance(0)
-                    )
-                }
-                item {
-                    SettingsRowCard(
-                        icon = Icons.Default.Devices,
-                        title = "家庭同步组",
-                        detail = state.familyGroupSummary,
-                        onClick = onOpenFamilySync,
-                        modifier = Modifier.lamplitStaggeredEntrance(1)
-                    )
-                }
-                item {
-                    SettingsRowCard(
-                        icon = Icons.Default.Tv,
-                        title = "连接掌灯 TV",
-                        detail = "扫码配置与同步源",
-                        onClick = onOpenTvRemote,
-                        modifier = Modifier.lamplitStaggeredEntrance(2)
-                    )
-                }
-                item {
-                    SettingsRowCard(
-                        icon = Icons.Default.Public,
-                        title = "TMDB 设置",
-                        detail = if (state.tmdbConfigured) "已设置" else "未设置",
-                        onClick = { onOpenSources(1) },
-                        modifier = Modifier.lamplitStaggeredEntrance(3)
-                    )
-                }
-                item {
-                    SettingsRowCard(
-                        icon = Icons.Default.ViewAgenda,
-                        title = "首页板块设置",
-                        detail = "已开启 ${state.enabledHomeSectionCount} 个",
-                        onClick = onOpenHomeSections,
-                        modifier = Modifier.lamplitStaggeredEntrance(4)
-                    )
-                }
-                item {
-                    SettingsRowCard(
-                        icon = Icons.Default.Sync,
-                        title = "本地备份与恢复",
-                        detail = "导出 / 恢复 .json",
-                        onClick = onOpenLocalBackup,
-                        modifier = Modifier.lamplitStaggeredEntrance(5)
-                    )
-                }
-                item {
-                    SettingsSwitchCard(
-                        icon = Icons.Default.Speed,
-                        title = "多线程分片预取",
-                        subtitle = "晚高峰并发预拉视频分片，遇限流自动降级",
-                        checked = state.vodPrefetchEnabled,
-                        onToggle = { viewModel.toggleVodPrefetch() },
-                        modifier = Modifier.lamplitStaggeredEntrance(6)
-                    )
-                }
-                item {
-                    SettingsSwitchCard(
-                        icon = Icons.Default.Tune,
-                        title = "智能过滤片源插播广告",
-                        subtitle = "本地自动识别并剔除 m3u8 中途插入的赌博/贴片广告",
-                        checked = state.hlsAdFilterEnabled,
-                        onToggle = { viewModel.toggleHlsAdFilter() },
-                        modifier = Modifier.lamplitStaggeredEntrance(7)
-                    )
-                }
-                if (state.adPenalizedSiteCount > 0) {
-                    item {
+                // Group 1: 内容与来源
+                item(key = "group_content") {
+                    SettingsSectionGroup(title = "内容与来源", modifier = Modifier.lamplitStaggeredEntrance(0)) {
                         SettingsRowCard(
                             icon = Icons.Default.Tune,
-                            title = "已降权广告源",
-                            detail = "${state.adPenalizedSiteCount} 个 · 点击重置",
-                            onClick = { viewModel.clearAdSitePenalties() },
-                            modifier = Modifier.lamplitStaggeredEntrance(7)
+                            title = "影视源设置",
+                            detail = state.activeConfigName,
+                            onClick = { onOpenSources(0) }
+                        )
+                        SettingsGroupDivider()
+                        SettingsRowCard(
+                            icon = Icons.Default.Public,
+                            title = "TMDB 元数据",
+                            detail = if (state.tmdbConfigured) "已配置" else "未配置",
+                            onClick = { onOpenSources(1) }
+                        )
+                        SettingsGroupDivider()
+                        SettingsRowCard(
+                            icon = Icons.Default.ViewAgenda,
+                            title = "首页板块设置",
+                            detail = "已开启 ${state.enabledHomeSectionCount} 个",
+                            onClick = onOpenHomeSections
                         )
                     }
                 }
-                item {
-                    SettingsRowCard(
-                        icon = Icons.Default.CleaningServices,
-                        title = "清理缓存",
-                        detail = state.cacheSizeText,
-                        onClick = { confirmClearCache = true },
-                        modifier = Modifier.lamplitStaggeredEntrance(7)
-                    )
+
+                // Group 2: 多端与设备
+                item(key = "group_devices") {
+                    SettingsSectionGroup(title = "多端与设备", modifier = Modifier.lamplitStaggeredEntrance(1)) {
+                        SettingsRowCard(
+                            icon = Icons.Default.Devices,
+                            title = "家庭同步组",
+                            detail = state.familyGroupSummary,
+                            onClick = onOpenFamilySync
+                        )
+                        SettingsGroupDivider()
+                        SettingsRowCard(
+                            icon = Icons.Default.Tv,
+                            title = "连接掌灯 TV",
+                            detail = "遥控与推送安装",
+                            onClick = onOpenTvRemote
+                        )
+                        SettingsGroupDivider()
+                        SettingsRowCard(
+                            icon = Icons.Default.Sync,
+                            title = "本地备份与恢复",
+                            detail = ".json 导入导出",
+                            onClick = onOpenLocalBackup
+                        )
+                    }
                 }
-                item {
-                    SettingsRowCard(
-                        icon = Icons.Default.Share,
-                        title = "推荐分享掌灯 App",
-                        detail = "微信 / 朋友圈 / QQ / 微博",
-                        onClick = { showShareSheet = true },
-                        modifier = Modifier.lamplitStaggeredEntrance(8)
-                    )
+
+                // Group 3: 播放与净化
+                item(key = "group_playback") {
+                    SettingsSectionGroup(title = "播放与净化", modifier = Modifier.lamplitStaggeredEntrance(2)) {
+                        SettingsSwitchCard(
+                            icon = Icons.Default.Speed,
+                            title = "多线程分片预取",
+                            subtitle = "晚高峰并发预拉视频分片，遇限流自动降级",
+                            checked = state.vodPrefetchEnabled,
+                            onToggle = { viewModel.toggleVodPrefetch() }
+                        )
+                        SettingsGroupDivider()
+                        SettingsSwitchCard(
+                            icon = Icons.Default.Tune,
+                            title = "智能过滤片源插播广告",
+                            subtitle = "本地识别并剔除 m3u8 中途插入的赌博/贴片广告",
+                            checked = state.hlsAdFilterEnabled,
+                            onToggle = { viewModel.toggleHlsAdFilter() }
+                        )
+                        if (state.adPenalizedSiteCount > 0) {
+                            SettingsGroupDivider()
+                            SettingsRowCard(
+                                icon = Icons.Default.Tune,
+                                title = "已降权广告源",
+                                detail = "${state.adPenalizedSiteCount} 个 · 点击重置",
+                                onClick = { viewModel.clearAdSitePenalties() }
+                            )
+                        }
+                    }
                 }
-                item {
-                    SettingsRowCard(
-                        icon = Icons.Default.Info,
-                        title = "关于",
-                        detail = "v${BuildConfig.VERSION_NAME}",
-                        onClick = {
-                            viewModel.resetUpdateStatus()
-                            showAboutDialog = true
-                        },
-                        modifier = Modifier.lamplitStaggeredEntrance(8)
-                    )
+
+                // Group 4: 存储与关于
+                item(key = "group_about") {
+                    SettingsSectionGroup(title = "存储与关于", modifier = Modifier.lamplitStaggeredEntrance(3)) {
+                        SettingsRowCard(
+                            icon = Icons.Default.CleaningServices,
+                            title = "清理缓存",
+                            detail = state.cacheSizeText,
+                            onClick = { confirmClearCache = true }
+                        )
+                        SettingsGroupDivider()
+                        SettingsRowCard(
+                            icon = Icons.Default.Share,
+                            title = "推荐分享掌灯",
+                            detail = "海报 / 链接",
+                            onClick = { showShareSheet = true }
+                        )
+                        SettingsGroupDivider()
+                        SettingsRowCard(
+                            icon = Icons.Default.Info,
+                            title = "关于与更新",
+                            detail = "v${BuildConfig.VERSION_NAME}",
+                            onClick = {
+                                viewModel.resetUpdateStatus()
+                                showAboutDialog = true
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -580,6 +578,39 @@ fun SettingsScreen(
 }
 
 @Composable
+private fun SettingsSectionGroup(
+    title: String,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = title,
+            color = ReelColors.Lamp.copy(alpha = 0.9f),
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(start = 6.dp)
+        )
+        Surface(
+            color = ReelColors.Ink2,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, ReelColors.Line),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(content = content)
+        }
+    }
+}
+
+@Composable
+private fun SettingsGroupDivider() {
+    HorizontalDivider(
+        color = ReelColors.Line,
+        modifier = Modifier.padding(start = 64.dp, end = 16.dp)
+    )
+}
+
+@Composable
 private fun SettingsRowCard(
     icon: ImageVector,
     title: String,
@@ -590,26 +621,15 @@ private fun SettingsRowCard(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val haptic = LocalHapticFeedback.current
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.975f else 1f,
-        animationSpec = LamplitMotion.TactileSpring,
-        label = "settings_row_scale"
-    )
     val chevronShiftPx by animateFloatAsState(
-        targetValue = if (isPressed) 8f else 0f,
+        targetValue = if (isPressed) 6f else 0f,
         animationSpec = LamplitMotion.TactileSpring,
         label = "settings_chevron_shift"
     )
-    Surface(
-        color = ReelColors.Ink2,
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, if (isPressed) ReelColors.Lamp.copy(alpha = 0.45f) else ReelColors.Line),
+    Row(
         modifier = modifier
             .fillMaxWidth()
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
+            .background(if (isPressed) ReelColors.Ink3.copy(alpha = 0.6f) else androidx.compose.ui.graphics.Color.Transparent)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -618,31 +638,35 @@ private fun SettingsRowCard(
                     onClick()
                 }
             )
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 15.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .background(ReelColors.Ink3, androidx.compose.foundation.shape.CircleShape),
+            contentAlignment = Alignment.Center
         ) {
-            Icon(icon, contentDescription = null, tint = ReelColors.Lamp, modifier = Modifier.size(20.dp))
-            Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = ReelColors.Paper, modifier = Modifier.weight(1f))
-            Text(
-                text = detail,
-                fontSize = 12.sp,
-                color = ReelColors.Dim,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 140.dp)
-            )
-            Icon(
-                Icons.Default.ChevronRight,
-                contentDescription = null,
-                tint = if (isPressed) ReelColors.Lamp else ReelColors.Faint,
-                modifier = Modifier
-                    .size(18.dp)
-                    .graphicsLayer { translationX = chevronShiftPx }
-            )
+            Icon(icon, contentDescription = null, tint = ReelColors.Lamp, modifier = Modifier.size(19.dp))
         }
+        Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = ReelColors.Paper, modifier = Modifier.weight(1f))
+        Text(
+            text = detail,
+            fontSize = 12.sp,
+            color = ReelColors.Dim,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 132.dp)
+        )
+        Icon(
+            Icons.Default.ChevronRight,
+            contentDescription = null,
+            tint = if (isPressed) ReelColors.Lamp else ReelColors.Faint,
+            modifier = Modifier
+                .size(18.dp)
+                .graphicsLayer { translationX = chevronShiftPx }
+        )
     }
 }
 
@@ -655,34 +679,35 @@ private fun SettingsSwitchCard(
     onToggle: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        color = ReelColors.Ink2,
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, ReelColors.Line),
+    Row(
         modifier = modifier
             .fillMaxWidth()
-            .lamplitPressable(scaleDown = 0.98f, hapticOnClick = true, onClick = onToggle)
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .background(ReelColors.Ink3, androidx.compose.foundation.shape.CircleShape),
+            contentAlignment = Alignment.Center
         ) {
-            Icon(icon, contentDescription = null, tint = ReelColors.Lamp, modifier = Modifier.size(20.dp))
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = ReelColors.Paper, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(subtitle, fontSize = 12.sp, lineHeight = 17.sp, color = ReelColors.Dim, maxLines = 3, overflow = TextOverflow.Ellipsis)
-            }
-            Switch(
-                checked = checked,
-                onCheckedChange = { onToggle() },
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = ReelColors.Ink,
-                    checkedTrackColor = ReelColors.Lamp,
-                    uncheckedThumbColor = ReelColors.Dim,
-                    uncheckedTrackColor = ReelColors.Ink3
-                )
-            )
+            Icon(icon, contentDescription = null, tint = ReelColors.Lamp, modifier = Modifier.size(19.dp))
         }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = ReelColors.Paper, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, fontSize = 12.sp, lineHeight = 17.sp, color = ReelColors.Dim, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = { onToggle() },
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = ReelColors.Ink,
+                checkedTrackColor = ReelColors.Lamp,
+                uncheckedThumbColor = ReelColors.Dim,
+                uncheckedTrackColor = ReelColors.Ink3
+            )
+        )
     }
 }

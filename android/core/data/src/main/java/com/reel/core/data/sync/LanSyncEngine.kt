@@ -186,12 +186,11 @@ class LanSyncEngine @Inject constructor(
     private fun emitBannerEvent(event: SyncBannerEvent, autoClearMs: Long = 3_400L) {
         _syncBannerEvent.value = event
         bannerClearJob?.cancel()
-        if (autoClearMs > 0L) {
-            bannerClearJob = scope.launch {
-                delay(autoClearMs)
-                if (_syncBannerEvent.value?.id == event.id) {
-                    _syncBannerEvent.value = null
-                }
+        val effectiveClearMs = if (autoClearMs > 0L) autoClearMs else 15_000L
+        bannerClearJob = scope.launch {
+            delay(effectiveClearMs)
+            if (_syncBannerEvent.value?.id == event.id) {
+                _syncBannerEvent.value = null
             }
         }
     }
@@ -586,7 +585,7 @@ class LanSyncEngine @Inject constructor(
                     var okCount = 0
                     val succeededNames = mutableListOf<String>()
                     val failedNames = mutableListOf<String>()
-                    val localSnapshot = buildLocalSnapshot(overwriteSources = overwriteSources)
+                    val localSnapshot = buildLocalSnapshot(overwriteSources = overwriteSources, silent = silent)
                     val payloadBytes = json.encodeToString(localSnapshot).toByteArray(StandardCharsets.UTF_8)
 
                     for (peer in peers) {
@@ -796,7 +795,7 @@ class LanSyncEngine @Inject constructor(
         }
     }
 
-    private suspend fun buildLocalSnapshot(overwriteSources: Boolean): LamplitSyncSnapshot {
+    private suspend fun buildLocalSnapshot(overwriteSources: Boolean, silent: Boolean = false): LamplitSyncSnapshot {
         val st = _uiState.value
         val isTv = currentDeviceType == SyncDeviceType.TV
         val histories = historyDao.getAll().map { SyncHistoryRecord.fromEntity(it) }
@@ -834,7 +833,8 @@ class LanSyncEngine @Inject constructor(
             skipConfigs = skipConfigs,
             customLists = customLists,
             homeSections = SyncHomeSectionsPayload.fromPrefs(homePrefs, homeUpdatedAt, currentDeviceType),
-            overwriteSources = overwriteSources
+            overwriteSources = overwriteSources,
+            silent = silent
         )
     }
 
@@ -1087,6 +1087,7 @@ class LanSyncEngine @Inject constructor(
                         return
                     }
                     val remoteName = remoteSnap.deviceName.ifBlank { "家庭设备" }
+                    val showReceivingBanner = remoteSnap.overwriteSources || (!remoteSnap.silent && remoteSnap.sources.isNotEmpty())
                     phaseResetJob?.cancel()
                     _uiState.value = _uiState.value.copy(
                         syncPhase = SyncPhase.RECEIVING,
@@ -1099,7 +1100,7 @@ class LanSyncEngine @Inject constructor(
                             "正在与「$remoteName」双向同步…"
                         }
                     )
-                    if (remoteSnap.overwriteSources || remoteSnap.sources.isNotEmpty()) {
+                    if (showReceivingBanner) {
                         emitBannerEvent(
                             SyncBannerEvent(
                                 phase = SyncPhase.RECEIVING,
@@ -1108,49 +1109,81 @@ class LanSyncEngine @Inject constructor(
                                 sourceDeviceName = remoteName,
                                 isOverwriteSources = remoteSnap.overwriteSources
                             ),
-                            autoClearMs = 0L
+                            autoClearMs = 15_000L
                         )
                     }
-                    val appliedSummary = syncMutex.withLock {
-                        val s = applyRemoteSnapshot(remoteSnap)
-                        val replySnap = buildLocalSnapshot(overwriteSources = false)
-                        writeHttpResponse(sock, 200, json.encodeToString(replySnap))
-                        s
-                    }
-                    val hasSourceDelta = appliedSummary.sourcesAddedOrUpdated > 0 || appliedSummary.sourcesDeleted > 0
-                    val doneMsg = when {
-                        remoteSnap.overwriteSources -> "已接收「$remoteName」覆盖同步的影视源"
-                        hasSourceDelta -> "已从「$remoteName」同步 ${appliedSummary.sourcesAddedOrUpdated} 个影视源"
-                        else -> "已与「$remoteName」完成双向同步"
-                    }
-                    val detailSub = buildList {
-                        if (appliedSummary.sourcesAddedOrUpdated > 0) add("影视源 ${appliedSummary.sourcesAddedOrUpdated}")
-                        if (appliedSummary.watchlistAddedOrUpdated > 0) add("追剧 ${appliedSummary.watchlistAddedOrUpdated}")
-                        if (appliedSummary.historiesAddedOrUpdated > 0) add("进度 ${appliedSummary.historiesAddedOrUpdated}")
-                    }.joinToString(" · ").ifBlank { "已与家庭组保持一致" }
-                    _uiState.value = _uiState.value.copy(
-                        syncPhase = SyncPhase.SUCCESS,
-                        activeSyncPeerId = null,
-                        peerTransferStates = mapOf(remoteSnap.deviceId to PeerTransferStatus.DONE),
-                        lastSyncSummary = appliedSummary,
-                        lastSyncTimeMs = System.currentTimeMillis(),
-                        lastStatus = doneMsg
-                    )
-                    if (remoteSnap.overwriteSources || hasSourceDelta || appliedSummary.totalChanges > 0) {
-                        emitBannerEvent(
-                            SyncBannerEvent(
-                                phase = SyncPhase.SUCCESS,
-                                title = doneMsg,
-                                subtitle = detailSub,
-                                sourceDeviceName = remoteName,
-                                isOverwriteSources = remoteSnap.overwriteSources,
-                                sourcesUpdated = appliedSummary.sourcesAddedOrUpdated,
-                                totalChanges = appliedSummary.totalChanges
-                            ),
-                            autoClearMs = 3_800L
+                    try {
+                        val appliedSummary = syncMutex.withLock {
+                            val s = applyRemoteSnapshot(remoteSnap)
+                            val replySnap = buildLocalSnapshot(overwriteSources = false, silent = true)
+                            writeHttpResponse(sock, 200, json.encodeToString(replySnap))
+                            s
+                        }
+                        val hasSourceDelta = appliedSummary.sourcesAddedOrUpdated > 0 || appliedSummary.sourcesDeleted > 0
+                        val doneMsg = when {
+                            remoteSnap.overwriteSources -> "已接收「$remoteName」覆盖同步的影视源"
+                            hasSourceDelta -> "已从「$remoteName」同步 ${appliedSummary.sourcesAddedOrUpdated} 个影视源"
+                            else -> "已与「$remoteName」完成双向同步"
+                        }
+                        val detailSub = buildList {
+                            if (appliedSummary.sourcesAddedOrUpdated > 0) add("影视源 ${appliedSummary.sourcesAddedOrUpdated}")
+                            if (appliedSummary.watchlistAddedOrUpdated > 0) add("追剧 ${appliedSummary.watchlistAddedOrUpdated}")
+                            if (appliedSummary.historiesAddedOrUpdated > 0) add("进度 ${appliedSummary.historiesAddedOrUpdated}")
+                        }.joinToString(" · ").ifBlank { "数据已是最新" }
+                        _uiState.value = _uiState.value.copy(
+                            syncPhase = SyncPhase.SUCCESS,
+                            activeSyncPeerId = null,
+                            peerTransferStates = mapOf(remoteSnap.deviceId to PeerTransferStatus.DONE),
+                            lastSyncSummary = appliedSummary,
+                            lastSyncTimeMs = System.currentTimeMillis(),
+                            lastStatus = doneMsg
                         )
+                        if (remoteSnap.overwriteSources || hasSourceDelta || appliedSummary.totalChanges > 0) {
+                            emitBannerEvent(
+                                SyncBannerEvent(
+                                    phase = SyncPhase.SUCCESS,
+                                    title = doneMsg,
+                                    subtitle = detailSub,
+                                    sourceDeviceName = remoteName,
+                                    isOverwriteSources = remoteSnap.overwriteSources,
+                                    sourcesUpdated = appliedSummary.sourcesAddedOrUpdated,
+                                    totalChanges = appliedSummary.totalChanges
+                                ),
+                                autoClearMs = 3_200L
+                            )
+                        } else if (showReceivingBanner) {
+                            emitBannerEvent(
+                                SyncBannerEvent(
+                                    phase = SyncPhase.SUCCESS,
+                                    title = "已与「$remoteName」完成同步",
+                                    subtitle = "数据已是最新",
+                                    sourceDeviceName = remoteName
+                                ),
+                                autoClearMs = 2_000L
+                            )
+                        }
+                        schedulePhaseReset(2_800L)
+                    } catch (err: Throwable) {
+                        _uiState.value = _uiState.value.copy(
+                            syncPhase = SyncPhase.ERROR,
+                            activeSyncPeerId = null,
+                            peerTransferStates = mapOf(remoteSnap.deviceId to PeerTransferStatus.FAILED),
+                            lastStatus = "接收来自「$remoteName」的同步失败"
+                        )
+                        if (showReceivingBanner) {
+                            emitBannerEvent(
+                                SyncBannerEvent(
+                                    phase = SyncPhase.ERROR,
+                                    title = "同步接收中断",
+                                    subtitle = err.message ?: "请重新尝试同步",
+                                    sourceDeviceName = remoteName
+                                ),
+                                autoClearMs = 2_400L
+                            )
+                        }
+                        schedulePhaseReset(2_200L)
+                        throw err
                     }
-                    schedulePhaseReset(2_800L)
                 }
 
                 method == "POST" && path == "/sync/handoff" -> {

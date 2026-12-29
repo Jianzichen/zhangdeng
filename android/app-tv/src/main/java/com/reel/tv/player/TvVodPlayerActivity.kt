@@ -440,6 +440,32 @@ private fun TvVodPlayerContent(
         timeoutJob?.cancel()
 
         scope.launch {
+            val hasAnySource = repo.hasAnyEnabledSource()
+            if (!hasAnySource) {
+                isPaused = true
+                toastMsg = "当前未启用任何影视源，请先导入影视源"
+                return@launch
+            }
+            val siteEnabled = repo.isSiteKeyEnabled(r.siteKey)
+            if (!siteEnabled) {
+                refreshedEpisodeKeys.add("${r.siteKey}|$eIdx")
+                repo.invalidateResolvedUrl(r.siteKey, r.flag, ep.playUrl)
+                val nextIdx = failoverState.nextUntriedAfter(rIdx) { idx ->
+                    val candidate = routes.getOrNull(idx)
+                    candidate != null &&
+                        candidate.routeType != com.reel.core.model.RouteType.CLOUD_DRIVE &&
+                        candidate.siteKey != r.siteKey
+                }
+                if (nextIdx != null) {
+                    val nextEpIdx = eIdx.coerceIn(0, (routes[nextIdx].episodes.size - 1).coerceAtLeast(0))
+                    toastMsg = "原播放源已删除，正在切换至 ${routes[nextIdx].siteName}"
+                    startPlayback(nextIdx, nextEpIdx, resumeMs)
+                } else {
+                    isPaused = true
+                    toastMsg = "原播放源已删除或停用，且暂无其他可用源"
+                }
+                return@launch
+            }
             val resolved = runCatching {
                 repo.resolvePlayUrl(r.siteKey, r.flag, ep.playUrl)
             }.getOrNull()
