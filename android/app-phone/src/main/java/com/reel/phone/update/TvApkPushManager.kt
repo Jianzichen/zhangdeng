@@ -120,6 +120,9 @@ class TvApkPushManager @Inject constructor(
             }.distinct()
         }
 
+        internal fun isLegacyUnsupportedPushResponse(httpCode: Int, rawBody: String): Boolean =
+            httpCode == 404 || httpCode == 413 || rawBody.contains("5MB", ignoreCase = true)
+
         internal fun formatPushError(tvBaseUrl: String, err: Throwable): String {
             val hostPort = tvBaseUrl.trim()
                 .removePrefix("http://")
@@ -225,6 +228,31 @@ class TvApkPushManager @Inject constructor(
         }
     }
 
+    suspend fun copyAndVerifyLocalTvApk(uri: android.net.Uri): Result<File> = withContext(Dispatchers.IO) {
+        val dir = File(context.cacheDir, "tv_updates").apply { mkdirs() }
+        val dest = File(dir, "picked-tv.apk")
+        runCatching {
+            val stream = context.contentResolver.openInputStream(uri)
+                ?: error("所选文件不是有效的安装包或读取失败")
+            stream.use { input ->
+                dest.outputStream().use { out -> input.copyTo(out) }
+            }
+            if (!dest.exists() || dest.length() < 500_000L) {
+                error("所选文件不是有效的安装包或读取失败")
+            }
+            MultiSourceApkDownloader.verifyApkIntegrityForPackage(
+                context = context,
+                apkFile = dest,
+                expectedPackageName = TV_PACKAGE_NAME,
+                verifySameSignerAsSelf = true,
+                expectedSha256 = null
+            )
+            dest
+        }.onFailure {
+            runCatching { dest.delete() }
+        }
+    }
+
     suspend fun pushApkToTv(
         tvBaseUrl: String,
         apkFile: File,
@@ -264,10 +292,10 @@ class TvApkPushManager @Inject constructor(
                 .post(body)
                 .build()
             lanUploadClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful && resp.code == 404) {
-                    throw IllegalStateException("电视端当前版本过旧，暂不支持手机推送安装，请先在电视「设置 → 检查更新」升级一次")
-                }
                 val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful && isLegacyUnsupportedPushResponse(resp.code, raw)) {
+                    throw IllegalStateException("电视端当前版本过旧（≤ v0.2.1），暂不支持手机推送安装，请先在电视「设置 → 检查更新」升级一次")
+                }
                 val json = runCatching { JSONObject(raw) }.getOrNull()
                 if (!resp.isSuccessful || json?.optBoolean("ok", false) != true) {
                     throw IllegalStateException(json?.optString("error")?.ifBlank { "HTTP ${resp.code}" } ?: "推送失败（HTTP ${resp.code}）")

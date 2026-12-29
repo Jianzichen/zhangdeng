@@ -159,10 +159,31 @@ class TvRemoteConfigViewModel @Inject constructor(
         }
     }
 
+    fun pushLocalApkUriToTv(tvBaseUrl: String, uri: Uri) {
+        if (_apkPushState.value.isWorking) return
+        viewModelScope.launch {
+            _apkPushState.update { it.copy(isWorking = true, errorText = null, progressPct = null, stageText = "正在校验本地 TV 安装包…") }
+            val verifiedFile = tvApkPushManager.copyAndVerifyLocalTvApk(uri).getOrElse { err ->
+                _apkPushState.update { it.copy(isWorking = false, progressPct = null, stageText = "", errorText = err.message ?: "本地安装包校验失败") }
+                _message.value = err.message ?: "本地安装包校验失败"
+                return@launch
+            }
+            pushApkFileToTvInternal(tvBaseUrl, verifiedFile)
+        }
+    }
+
+    private fun resolveTargetTvPeer(): com.reel.core.data.sync.SyncPeer? {
+        val st = lanSyncEngine.uiState.value
+        val pred: (com.reel.core.data.sync.SyncPeer) -> Boolean = {
+            it.deviceType == com.reel.core.data.sync.SyncDeviceType.TV &&
+                it.host.isNotBlank() &&
+                it.port > 0
+        }
+        return st.trustedPeers.firstOrNull(pred) ?: st.knownFamilyPeers.firstOrNull(pred)
+    }
+
     fun sendRemoteKey(key: String) {
-        val tv = lanSyncEngine.uiState.value.trustedPeers.firstOrNull {
-            it.deviceType == com.reel.core.data.sync.SyncDeviceType.TV
-        } ?: run {
+        val tv = resolveTargetTvPeer() ?: run {
             _message.value = "请先在「家庭设备同步」连接同一 Wi-Fi 的电视"
             return
         }
@@ -176,9 +197,7 @@ class TvRemoteConfigViewModel @Inject constructor(
     fun sendRemoteSearch(query: String) {
         val clean = query.trim()
         if (clean.isBlank()) return
-        val tv = lanSyncEngine.uiState.value.trustedPeers.firstOrNull {
-            it.deviceType == com.reel.core.data.sync.SyncDeviceType.TV
-        } ?: run {
+        val tv = resolveTargetTvPeer() ?: run {
             _message.value = "请先在「家庭设备同步」连接同一 Wi-Fi 的电视"
             return
         }
@@ -337,9 +356,9 @@ fun TvRemoteConfigScreen(
     val pairedTv = onlinePairedTv ?: cachedPairedTv
     val effectiveTvTargetUrl = tvUrl ?: pairedTv?.let { "http://${it.host}:9978" }
     val targetTvLabel = when {
-        tvUrl != null -> "已扫码连接 · ${tvUrl.removePrefix("http://").removePrefix("https://")}"
+        tvUrl != null -> "${tvUrl.removePrefix("http://").removePrefix("https://")}（已扫码）"
         onlinePairedTv != null -> "${onlinePairedTv.deviceName} · ${onlinePairedTv.host}:9978"
-        cachedPairedTv != null -> "${cachedPairedTv.deviceName}（上次记录）· ${cachedPairedTv.host}:9978"
+        cachedPairedTv != null -> "${cachedPairedTv.deviceName} · ${cachedPairedTv.host}:9978（记录）"
         else -> null
     }
     var manualInput by remember { mutableStateOf("") }
@@ -349,16 +368,7 @@ fun TvRemoteConfigScreen(
 
     val apkPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null && effectiveTvTargetUrl != null) {
-            val dest = File(context.cacheDir, "tv_updates").apply { mkdirs() }.let { File(it, "picked-tv.apk") }
-            val copied = runCatching {
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    dest.outputStream().use { out -> input.copyTo(out) }
-                }
-                dest.exists() && dest.length() >= 500_000L
-            }.getOrDefault(false)
-            if (copied) {
-                viewModel.pushApkFileToTv(effectiveTvTargetUrl, dest)
-            }
+            viewModel.pushLocalApkUriToTv(effectiveTvTargetUrl, uri)
         }
     }
 
@@ -971,7 +981,7 @@ private fun TvApkPushCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = if (targetTvLabel != null) "目标电视：$targetTvLabel" else "未检测到已配对电视，请先扫码连接",
+                    text = if (targetTvLabel != null) "目标：$targetTvLabel" else "未检测到已配对电视，请先扫码连接",
                     color = ReelColors.Dim,
                     fontSize = 12.sp,
                     maxLines = 1,
@@ -985,7 +995,11 @@ private fun TvApkPushCard(
                     modifier = Modifier.heightIn(min = 28.dp)
                 ) {
                     Text(
-                        if (targetTvLabel != null) "扫码换一台" else "扫码连接电视",
+                        when {
+                            targetTvLabel == null -> "扫码连接电视"
+                            state.errorText != null -> "扫码重连"
+                            else -> "扫码换一台"
+                        },
                         color = ReelColors.Lamp,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium
@@ -996,22 +1010,7 @@ private fun TvApkPushCard(
                 Text(state.stageText, color = ReelColors.BodyText, fontSize = 12.sp, lineHeight = 17.sp)
             }
             state.errorText?.let { err ->
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(err, color = ReelColors.LiveRed, fontSize = 12.sp, lineHeight = 17.sp)
-                    TextButton(
-                        enabled = !state.isWorking,
-                        onClick = onOpenConsoleOrScan,
-                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
-                        modifier = Modifier.heightIn(min = 28.dp)
-                    ) {
-                        Text(
-                            "扫码重连",
-                            color = ReelColors.Lamp,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
+                Text(err, color = ReelColors.LiveRed, fontSize = 12.sp, lineHeight = 17.sp)
             }
             state.progressPct?.let { pct ->
                 LinearProgressIndicator(

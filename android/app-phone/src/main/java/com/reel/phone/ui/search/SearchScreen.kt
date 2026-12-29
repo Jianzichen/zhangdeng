@@ -92,6 +92,7 @@ class SearchViewModel @Inject constructor(
     val state: StateFlow<SearchUiState> = _state.asStateFlow()
     private var searchJob: Job? = null
     private var suggestJob: Job? = null
+    private var exploreJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -121,6 +122,7 @@ class SearchViewModel @Inject constructor(
 
     fun setScope(scope: String) {
         if (scopeFlow.value != scope) {
+            exploreJob?.cancel()
             scopeFlow.value = scope
             _state.update {
                 it.copy(
@@ -136,6 +138,7 @@ class SearchViewModel @Inject constructor(
 
     fun updateQuery(q: String) {
         val trimmed = q.trim()
+        if (trimmed.isNotEmpty()) exploreJob?.cancel()
         _state.update {
             it.copy(
                 query = q,
@@ -186,6 +189,7 @@ class SearchViewModel @Inject constructor(
     }
 
     fun openExplorePreset(preset: SearchExplorePreset) {
+        exploreJob?.cancel()
         _state.update {
             it.copy(
                 activeExplorePreset = preset,
@@ -197,19 +201,22 @@ class SearchViewModel @Inject constructor(
                 query = ""
             )
         }
-        viewModelScope.launch {
+        exploreJob = viewModelScope.launch {
             val films = runCatching { repository.loadExplorePresetFilms(preset.id, limit = 30) }
                 .getOrDefault(emptyList())
-            _state.update {
-                it.copy(
-                    exploreLoading = false,
-                    exploreResults = films.map { item -> item.toSearchEntry(relevance = 0) }
-                )
+            if (_state.value.activeExplorePreset?.id == preset.id) {
+                _state.update {
+                    it.copy(
+                        exploreLoading = false,
+                        exploreResults = films.map { item -> item.toSearchEntry(relevance = 0) }
+                    )
+                }
             }
         }
     }
 
     fun closeExplorePreset() {
+        exploreJob?.cancel()
         _state.update {
             it.copy(
                 activeExplorePreset = null,
@@ -236,6 +243,7 @@ class SearchViewModel @Inject constructor(
         val scope = scopeFlow.value
         suggestJob?.cancel()
         searchJob?.cancel()
+        exploreJob?.cancel()
         _state.update {
             it.copy(
                 query = kw,

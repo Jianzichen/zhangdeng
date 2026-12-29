@@ -99,4 +99,12 @@ class TvApkPushManagerTest {
         assertTrue(hostMsg.contains("192.168.100.27:9978"))
         assertTrue(hostMsg.contains("IP"))
     }
+
+    @Test
+    fun `isLegacyUnsupportedPushResponse detects old TV endpoints`() {
+        assertTrue(TvApkPushManager.isLegacyUnsupportedPushResponse(404, "not found"))
+        assertTrue(TvApkPushManager.isLegacyUnsupportedPushResponse(413, "payload too large"))
+        assertTrue(TvApkPushManager.isLegacyUnsupportedPushResponse(400, """{"ok":false,"error":"上传内容超过 5MB 上限"}"""))
+        assertFalse(TvApkPushManager.isLegacyUnsupportedPushResponse(400, """{"ok":false,"error":"安装包校验失败"}"""))
+    }
 }

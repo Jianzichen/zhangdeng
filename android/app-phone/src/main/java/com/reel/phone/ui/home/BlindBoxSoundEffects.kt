@@ -28,8 +28,11 @@ class BlindBoxSoundEffects(context: Context) {
 
     private val revealTrack: AudioTrack? = createStaticTrack(synthesizeRevealChime())
 
+    @Volatile
+    private var released = false
+
     fun playTick(progressFraction: Float) {
-        if (isSilentMode()) return
+        if (released || isSilentMode()) return
         val idx = when {
             progressFraction < 0.45f -> 0
             progressFraction < 0.8f -> 1
@@ -39,11 +42,12 @@ class BlindBoxSoundEffects(context: Context) {
     }
 
     fun playRevealChime() {
-        if (isSilentMode()) return
+        if (released || isSilentMode()) return
         replayTrack(revealTrack)
     }
 
     fun release() {
+        released = true
         tickTracks.forEach { t ->
             runCatching {
                 t?.stop()
@@ -57,12 +61,16 @@ class BlindBoxSoundEffects(context: Context) {
     }
 
     private fun isSilentMode(): Boolean =
-        runCatching { audioManager?.ringerMode == AudioManager.RINGER_MODE_SILENT }.getOrDefault(false)
+        runCatching {
+            audioManager?.ringerMode?.let {
+                it == AudioManager.RINGER_MODE_SILENT || it == AudioManager.RINGER_MODE_VIBRATE
+            } == true
+        }.getOrDefault(false)
 
     private fun replayTrack(track: AudioTrack?) {
-        if (track == null) return
+        if (released || track == null || track.state != AudioTrack.STATE_INITIALIZED) return
         runCatching {
-            if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+            if (track.playState != AudioTrack.PLAYSTATE_STOPPED) {
                 track.stop()
             }
             track.reloadStaticData()

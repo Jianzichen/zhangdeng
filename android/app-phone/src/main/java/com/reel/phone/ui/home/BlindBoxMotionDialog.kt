@@ -282,7 +282,7 @@ fun BlindBoxMotionDialog(
                             ),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(16.dp))
-                                .clickable(enabled = !isLoading) { onSelectMood(mood) }
+                                .clickable(enabled = stage != BlindBoxStage.DRAWING) { onSelectMood(mood) }
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),

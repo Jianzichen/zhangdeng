@@ -4,6 +4,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -174,16 +175,30 @@ fun AppUpdateSheet(
                     .height(50.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(if (isDownloading) ReelColors.Ink3 else ReelColors.Lamp)
+                    .then(
+                        if (isDownloading) Modifier.border(
+                            BorderStroke(1.dp, ReelColors.Lamp.copy(alpha = 0.55f)),
+                            RoundedCornerShape(16.dp)
+                        ) else Modifier
+                    )
                     .clickable(enabled = !isDownloading, onClick = onPrimaryAction),
                 contentAlignment = Alignment.Center
             ) {
                 if (isDownloading) {
+                    val fillFraction = animatedFraction.coerceAtLeast(0.04f)
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
-                            .fillMaxWidth(animatedFraction.coerceAtLeast(0.04f))
+                            .fillMaxWidth(fillFraction)
                             .fillMaxHeight()
-                            .background(ReelColors.Lamp.copy(alpha = 0.85f))
+                            .background(ReelColors.Lamp.copy(alpha = 0.28f))
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth(fillFraction)
+                            .height(2.dp)
+                            .background(ReelColors.Lamp)
                     )
                 }
                 Row(
